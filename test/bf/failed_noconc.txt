@@ -2,13 +2,9 @@ busy2.test
 cacheflush.test
 cache.test
 concurrent9.test
-conflict3.test
 corruptA.test
-corruptI.test
-corruptK.test
 dbstatus2.test
 dbstatus.test
-e_blobopen.test
 e_walauto.test
 e_walckpt.test
 e_walhook.test
@@ -20,13 +16,11 @@ io.test
 memdb1.test
 memsubsys1.test
 mmap1.test
-multiplex.test
 mutex1.test
 nockpt.test
 pager1.test
 pcache2.test
 pragma.test
-quota.test
 rdonly.test
 resetdb.test
 sharedA.test
@@ -35,11 +29,7 @@ stat.test
 stmt.test
 superlock.test
 sync2.test
-tkt2409.test
-tkt-313723c356.test
 tkt3457.test
-tkt-9d68c883.test
-triggerA.test
 unixexcl.test
 wal2.test
 wal3.test
@@ -59,5 +49,4 @@ walro.test
 walsetlk.test
 wal.test
 walvfs.test
-withM.test
 zerodamage.test

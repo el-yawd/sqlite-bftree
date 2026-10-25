@@ -49,6 +49,7 @@ Getting here took three infrastructure fixes:
 |---|---|---|---|
 | 2026-10-25 | baseline | 1,776 | 79 (+2 hangs) |
 | 2026-10-25 | exact rowid allocation (`sqlite3BfBtreeExactLastRowid`); BfCache identified by pcache provider, not by inspecting the object | **714** | **63** (+2 hangs) |
+| 2026-10-25 | rounds 2-3 (`6828826d3`, `231631f33`): checkpoint semantics, merge errors propagate, blob I/O, integrity_check, stale catch-up, cacheflush, replay error codes | **679** | **52** (sharedA still hangs; e_walckpt no longer does) |
 
 **Exact rowid allocation.**  `OP_NewRowid` took the base B-tree's last cell
 plus a per-root "largest rowid ever buffered", which was monotonic and never
