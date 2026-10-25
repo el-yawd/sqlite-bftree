@@ -5691,32 +5691,30 @@ case OP_NewRowid: {           /* out2 */
 #endif
 
     if( !pC->useRandomRowid ){
-      rc = sqlite3BtreeLast(pC->uc.pCursor, &res);
-      if( rc!=SQLITE_OK ){
+#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
+      /* BF: the largest rowid of the table as this transaction sees it, base
+      ** cells merged with buffered inserts and deletes (btree.c,
+      ** sqlite3BfBtreeExactLastRowid).  SQLITE_NOTFOUND: no BF cache on this
+      ** pager -- fall through to stock's sqlite3BtreeLast. */
+      rc = sqlite3BfBtreeExactLastRowid(pC->uc.pCursor, &v, &res);
+      if( rc==SQLITE_OK ){
+        if( res ) v = 1;   /* IMP: R-61914-48074 */
+      }else if( rc!=SQLITE_NOTFOUND ){
         goto abort_due_to_error;
-      }
-      if( res ){
-        v = 1;   /* IMP: R-61914-48074 */
-      }else{
-        assert( sqlite3BtreeCursorIsValid(pC->uc.pCursor) );
-        v = sqlite3BtreeIntegerKey(pC->uc.pCursor);
-      }
-#ifndef SQLITE_OMIT_BF_CACHE
+      }else
+#endif
       {
-        /* The largest rowid may be buffered in the BF record cache with no
-        ** base cell yet, in which case the B-tree's answer is stale and we
-        ** would hand out a duplicate.  Asking the cache is what lets
-        ** sqlite3BtreeLast skip materialising the whole table on every append
-        ** (measured: 46.7% of an append profile went into that flush). */
-        i64 bfMax = 0;
-        if( sqlite3BfBtreeMaxBufferedRowid(pC->uc.pCursor, &bfMax)
-         && (res || bfMax>v)
-        ){
-          v = bfMax;
-          res = 0;
+        rc = sqlite3BtreeLast(pC->uc.pCursor, &res);
+        if( rc!=SQLITE_OK ){
+          goto abort_due_to_error;
+        }
+        if( res ){
+          v = 1;   /* IMP: R-61914-48074 */
+        }else{
+          assert( sqlite3BtreeCursorIsValid(pC->uc.pCursor) );
+          v = sqlite3BtreeIntegerKey(pC->uc.pCursor);
         }
       }
-#endif
       if( !res ){
         if( v>=MAX_ROWID ){
           pC->useRandomRowid = 1;

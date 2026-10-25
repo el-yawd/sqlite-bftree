@@ -165,15 +165,6 @@ int sqlite3BfCacheAdaptiveFull(void){
   return bfConfig.nAdaptiveFull;
 }
 
-#ifdef SQLITE_BF_DEFAULT_ON
-/* SQLITE_BF_DEFAULT_ON (test builds): BF on from sqlite3_initialize, called by
-** sqlite3PcacheInitialize when no page cache is configured (pcache.c). */
-void sqlite3BfConfigDefaultOn(void){
-  bfConfig.bEnabled = 1;
-  sqlite3BfCacheSetMethods();
-}
-#endif
-
 /*
 ** Implementation of PRAGMA bf_cache
 **

@@ -4377,17 +4377,22 @@ void sqlite3PagerOpenBfCache(Pager *pPager){
   ** free it.  Set bBfCacheShared=1 so sqlite3BfClosePagerCache skips the
   ** destroy call.
   */
-  if( pPager->pPCache ){
+  /* Is the underlying object a BfCache?  Decided by WHO CREATED it -- the
+  ** configured pcache2 methods -- never by reading the object: an earlier
+  ** test cast it to BfCache and checked szPage>0, which only told BfCache
+  ** from pcache1 by luck, and read an arbitrary word of any other provider's
+  ** object.  An application page cache (SQLite's tkt2565.test installs one)
+  ** was mistaken for a BfCache whenever that word was positive, and the next
+  ** transaction segfaulted in sqlite3BfBtreeClearCache (2026-10-25, exposed
+  ** when a BfCache field change moved szPage).  pcache.c calls through the
+  ** global methods on every operation, so they cannot change while this
+  ** pager's cache exists: the test is exact. */
+  if( pPager->pPCache && sqlite3BfCacheIsPcacheProvider() ){
     sqlite3_pcache *pUnderlying = sqlite3PcacheGetUnderlying(pPager->pPCache);
     if( pUnderlying ){
-      BfCache *pBf = (BfCache*)pUnderlying;
-      /* Distinguish a BfCache (szPage > 0) from a default pcache1 object
-      ** which has a different internal layout. */
-      if( pBf->szPage > 0 ){
-        pPager->pBfCache = (void*)pBf;
-        pPager->bBfCacheShared = 1;
-        return;
-      }
+      pPager->pBfCache = (void*)pUnderlying;
+      pPager->bBfCacheShared = 1;
+      return;
     }
   }
 

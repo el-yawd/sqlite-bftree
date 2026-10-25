@@ -296,23 +296,12 @@ static int numberOfCachePages(PCache *p){
 ** Initialize and shutdown the page cache subsystem. Neither of these 
 ** functions are threadsafe.
 */
-#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_DEFAULT_ON)
-void sqlite3BfConfigDefaultOn(void);    /* bf_config.c */
-#endif
 int sqlite3PcacheInitialize(void){
   if( sqlite3GlobalConfig.pcache2.xInit==0 ){
     /* IMPLEMENTATION-OF: R-26801-64137 If the xInit() method is NULL, then the
     ** built-in default page cache is used instead of the application defined
     ** page cache. */
-#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_DEFAULT_ON)
-    /* Test builds only (2026-10-25): every connection gets the BF cache, as if
-    ** it had run PRAGMA bf_cache=ON first, so SQLite's own test suite runs
-    ** against BF.  An application page cache (SQLITE_CONFIG_PCACHE2) still
-    ** wins: this branch is reached only when none is configured. */
-    sqlite3BfConfigDefaultOn();
-#else
     sqlite3PCacheSetDefault();
-#endif
     assert( sqlite3GlobalConfig.pcache2.xInit!=0 );
   }
   return sqlite3GlobalConfig.pcache2.xInit(sqlite3GlobalConfig.pcache2.pArg);

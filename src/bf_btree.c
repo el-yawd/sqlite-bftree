@@ -2104,56 +2104,6 @@ int sqlite3BfBtreeFetchPayload(
 ** Only used for rowid tables with small payloads.
 */
 /*
-** Remember the largest rowid buffered for table `root`.  Feeds
-** sqlite3BfBtreeMaxBufferedRowid so OP_NewRowid does not have to materialise
-** the table just to learn the maximum key -- which, before this, made every
-** append flush the whole table (46.7% of an append profile).
-*/
-static void bfNoteMaxRowid(BfCache *pBf, u32 root, const void *pKey){
-  const u8 *p = (const u8*)pKey;
-  i64 rowid = 0;
-  int i;
-  if( root<=1 || pBf->bMaxRowidUnknown ) return;
-  rowid = bfDecodeRowid(p);
-  for(i=0; i<pBf->nMaxRowid; i++){
-    if( pBf->aMaxRoot[i]==root ){
-      if( rowid > pBf->aMaxRowid[i] ) pBf->aMaxRowid[i] = rowid;
-      return;
-    }
-  }
-  if( pBf->nMaxRowid >= BF_MAXROWID_SLOTS ){
-    pBf->bMaxRowidUnknown = 1;    /* too many tables: revert to flushing */
-    return;
-  }
-  pBf->aMaxRoot[pBf->nMaxRowid] = root;
-  pBf->aMaxRowid[pBf->nMaxRowid] = rowid;
-  pBf->nMaxRowid++;
-}
-
-/*
-** Largest rowid this cache has buffered for the cursor's table.  Returns 1 and
-** sets *pMax when the answer is known (0 tracked rows counts as "not known",
-** so the caller keeps its base-tree answer).
-*/
-int sqlite3BfBtreeMaxBufferedRowid(BtCursor *pCur, i64 *pMax){
-  BfCache *pBf;
-  int i;
-#ifdef SQLITE_BF_NO_MAXROWID
-  return 0;                      /* ablation: force the old flush-then-look */
-#endif
-  if( !pCur || !pCur->pBt || pCur->pgnoRoot<=1 ) return 0;
-  pBf = btreeGetBfCache(pCur->pBt);
-  if( !pBf || pBf->bMaxRowidUnknown ) return 0;
-  for(i=0; i<pBf->nMaxRowid; i++){
-    if( pBf->aMaxRoot[i]==pCur->pgnoRoot ){
-      *pMax = pBf->aMaxRowid[i];
-      return 1;
-    }
-  }
-  return 0;
-}
-
-/*
 ** Can a DIRTY record of nVal value bytes be committed at all?  Commit logs it
 ** as ONE record inside ONE WAL frame, whose payload is a page (bf_wal.h); a
 ** record that does not fit an empty batch fails the whole commit with
@@ -2209,7 +2159,6 @@ int sqlite3BfBtreeInsertCell(
       bfTagLeafRoot(pBf, leaf, pCur->pgnoRoot);
       pBf->bDirtyInserts = 1;  /* arm the pre-mutation/pre-scan flush */
       pBf->nBufferedInserts++;
-      bfNoteMaxRowid(pBf, pCur->pgnoRoot, pKey);
       return SQLITE_OK;
     }
   }
@@ -2459,7 +2408,6 @@ int sqlite3BfBtreeBlindInsert(BtCursor *pCur, i64 rowid,
     bfTagLeafRoot(pBf, leaf, pCur->pgnoRoot);
     pBf->bDirtyInserts = 1;
     pBf->nBlindInserts++;
-    bfNoteMaxRowid(pBf, pCur->pgnoRoot, keyBuf);
     return SQLITE_OK;
   }
   if( rc==SQLITE_NOMEM ) return SQLITE_NOMEM;

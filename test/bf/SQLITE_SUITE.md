@@ -9,14 +9,15 @@ against it.
 ```sh
 mkdir -p build-test-noconc && cd build-test-noconc
 ../configure --quiet --with-tcl=/usr/lib
-make -j4 testfixture OPTIONS="-DSQLITE_BF_DEFAULT_ON -DSQLITE_OMIT_CONCURRENT"
+make -j4 testfixture OPTIONS="-DSQLITE_OMIT_CONCURRENT"
 ./testfixture ../test/testrunner.tcl --jobs 4 veryquick
 ./testfixture ../test/testrunner.tcl errors -v > errors.txt
 ```
 
-- `SQLITE_BF_DEFAULT_ON` (pcache.c / bf_config.c) installs the BF page cache
-  at `sqlite3_initialize` when no application page cache is configured, as
-  if every connection had run `PRAGMA bf_cache=ON` first.
+- BF is on by default in every BF build: `sqlite3_initialize` installs the
+  BF page cache unless the application configured its own (`main.c`).  So the
+  suite runs against BF with no extra switch.  A `SQLITE_BF_DEFAULT_ON` switch
+  added on 2026-10-25 was redundant and has been removed.
 - `SQLITE_OMIT_CONCURRENT` matches the benchmarked build.
 - The stock baseline is the same commands in `build-test-stock`, with
   `OPTIONS="-DSQLITE_OMIT_BF_CACHE"`.
@@ -41,6 +42,36 @@ Getting here took three infrastructure fixes:
   `-DSQLITE_BF_INSERT_BUFFERING`:
   - `bf_cache.h`'s `SQLITE_BF_CONCURRENT`;
   - `btree.c`'s `bfOnMini` reset.
+
+## Progress
+
+| date | change | errors | failing scripts |
+|---|---|---|---|
+| 2026-10-25 | baseline | 1,776 | 79 (+2 hangs) |
+| 2026-10-25 | exact rowid allocation (`sqlite3BfBtreeExactLastRowid`); BfCache identified by pcache provider, not by inspecting the object | **714** | **63** (+2 hangs) |
+
+**Exact rowid allocation.**  `OP_NewRowid` took the base B-tree's last cell
+plus a per-root "largest rowid ever buffered", which was monotonic and never
+cleared.  So:
+- new rows did not reuse the range after DELETE or ROLLBACK, against SQLite's
+  documented "one larger than the largest ROWID in the table";
+- a buffered DELETE of the base's last row was ignored;
+- the value outlived DROP TABLE, so a new table on the reused root page
+  started at the dropped table's maximum.  A REPLACE with an explicit rowid
+  then found no conflict and skipped its FOREIGN KEY action (`fkey2-13.1.2`).
+
+It now asks a temporary read cursor for the merged last row, and positions
+the write cursor on the base last cell, as stock does.
+`sqlite3BtreeTransferRow` relies on that positioning: without it, `trigger2`
+segfaulted.  This fixed pager2, delete, rowid, bind, trigger2,
+without_rowid4, func, values, e_vacuum, auth, autoinc, fkey2, in3, vtab1,
+percentile and update: every one was this root cause.  Cost: about 4% of an
+insert-heavy profile (release).
+
+**Page-cache identity.**  `sqlite3PagerOpenBfCache` decided whether the pager's
+cache object was a BfCache by casting it and testing `szPage > 0`.  With an
+application page cache (tkt2565) that read an arbitrary word and segfaulted.
+It now checks whether the configured pcache2 `xCreate` is BF's.
 
 ## Triage, first pass (one sample failure per script)
 

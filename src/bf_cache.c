@@ -796,6 +796,12 @@ int sqlite3BfCacheRetainedPages(BfCache *p){
 /*
 ** Set up the pcache_methods2 interface for Bf-Tree cache.
 */
+/* True iff the configured page cache is the BF cache, i.e. every pager's
+** sqlite3_pcache object is a BfCache (sqlite3PagerOpenBfCache). */
+int sqlite3BfCacheIsPcacheProvider(void){
+  return sqlite3GlobalConfig.pcache2.xCreate==bfCacheCreate;
+}
+
 void sqlite3BfCacheSetMethods(void){
   static const sqlite3_pcache_methods2 bfMethods = {
     1,                     /* iVersion */

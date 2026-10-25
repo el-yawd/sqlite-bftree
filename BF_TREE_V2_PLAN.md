@@ -3979,3 +3979,34 @@ These are bbtree lessons 2 and 3.
   3. rowid allocation (one root cause, ~1,000 errors);
   4. analyse corruption and locking;
   5. justify or fix the accounting differences.
+
+### 2026-10-25 (cont.) — Claude Opus 5.5 — SQLite suite, round 1: exact rowid allocation + page-cache identity (1,776 -> 714 errors)
+
+- **Rowid allocation (root cause of ~1,060 errors and of the "wrong answer" cases fkey2, in3,
+  vtab1, percentile, update).**
+  - The bug: `OP_NewRowid` combined the base B-tree's last cell with
+    `BfCache.aMaxRowid[root]`, monotonic and never cleared.
+    - After DELETE or ROLLBACK, new rows did not reuse the range.
+    - A buffered DELETE of the base's last row was ignored.
+    - The value survived DROP TABLE.  fkey2's new table on a reused root started at rowid
+      6, so `REPLACE ... rowid=1` saw no conflict and skipped the FK action.
+  - The fix: `sqlite3BfBtreeExactLastRowid` (btree.c) reads the merged last row through a
+    temporary READ cursor (the reverse merge scan already handles buffered inserts and
+    deletes), then positions the write cursor with `btreeLast` (no flush).
+    `sqlite3BtreeTransferRow` relies on that positioning: without it, trigger2 segfaulted.
+  - Removed:
+    - `bfNoteMaxRowid`, `sqlite3BfBtreeMaxBufferedRowid`, `aMaxRoot/aMaxRowid`;
+    - the BtreeLast skip-flush shortcut, so write cursors' BtreeLast flushes as documented.
+  - Cost: ~4% inclusive of an insert-heavy profile (release).  The debug audit difftest is
+    416 s vs 312 s.
+- **Page-cache identity.**  `sqlite3PagerOpenBfCache` identified a BfCache by casting the
+  pcache object and testing `szPage > 0`.  An application pcache (tkt2565) was misread, and
+  this segfaulted once a BfCache field change moved `szPage`.  It now uses
+  `sqlite3BfCacheIsPcacheProvider()`: is the configured xCreate BF's?  That is exact,
+  because pcache.c itself assumes the methods are fixed while caches exist.
+- Removed the redundant `SQLITE_BF_DEFAULT_ON`.  main.c already installs BF's pcache at
+  init, verified inside testfixture: 499 buffered inserts, 499 record frames.
+- Suite (thesis build): **714 errors / 63 scripts** (was 1,776 / 79), still 2 hangs
+  (e_walckpt, sharedA).  Quick gate 24/24; full gate 63/63 before the DEFAULT_ON removal.
+- Next: the hangs, then the remaining wrong-answer scripts (conflict3, triggerA, exclusive,
+  tkt2409, tkt-313723c356, incrblob2, e_blobopen).

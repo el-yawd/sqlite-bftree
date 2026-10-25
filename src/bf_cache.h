@@ -187,8 +187,6 @@ typedef struct BfFreeList BfFreeList;
 ** this many committed transactions, so keep it small enough to stay a
 ** defensible durability trade. */
 #define BF_MAX_GROUP_COMMIT       1024
-/* Tables tracked for "max buffered rowid" (see BfCache.aMaxRoot). */
-#define BF_MAXROWID_SLOTS         8
 
 /*
 ** Operation types for records in a mini-page.
@@ -473,16 +471,6 @@ struct BfCache {
   ** clean->dirty transition runs through sqlite3BfRecordWrite.  If the array
   ** cannot grow, bDirtyListOverflow forces the old full-map walk so a dirty
   ** mini-page can never be missed. */
-  /* Max buffered rowid per table root, so OP_NewRowid can learn the true
-  ** maximum key without materialising the table.  Monotonic and never cleared:
-  ** after a flush the base max is >= this, and we always take the MAX of the
-  ** two, so a stale entry can only ever skip a few rowids (allowed) -- it can
-  ** never hand out a duplicate.  Overflowing the slots sets bMaxRowidUnknown,
-  ** which puts every table back on the old flush-then-look path. */
-  u32 aMaxRoot[BF_MAXROWID_SLOTS];
-  i64 aMaxRowid[BF_MAXROWID_SLOTS];
-  int nMaxRowid;
-  int bMaxRowidUnknown;
 
   u32 *aDirtyPg;            /* pgnos that may have dirty records */
   int nDirtyPg;             /* entries in use */
@@ -868,6 +856,7 @@ SQLITE_PRIVATE int sqlite3BfCacheReplayWal(BfCache *pCache, BfWalIndex *pWalIdx,
 ** Implements sqlite3_pcache_methods2.
 */
 SQLITE_PRIVATE void sqlite3BfCacheSetMethods(void);
+SQLITE_PRIVATE int sqlite3BfCacheIsPcacheProvider(void);
 
 /*
 ** Additional circular buffer operations.
@@ -1015,7 +1004,7 @@ SQLITE_PRIVATE int sqlite3BfBtreeMergePrevInsert(BtCursor *pCur, Pgno leaf,
 /* Write-amp accounting: an insert took the base-page path (not buffered). */
 SQLITE_PRIVATE void sqlite3BfBtreeNoteInsertFallback(BtCursor *pCur);
 /* Largest rowid buffered for this cursor's table; 1 if known, 0 if not. */
-SQLITE_PRIVATE int sqlite3BfBtreeMaxBufferedRowid(BtCursor *pCur, i64 *pMax);
+SQLITE_PRIVATE int sqlite3BfBtreeExactLastRowid(BtCursor *pCur, i64 *piKey, int *pEmpty);
 /* Group commit (Phase 2): force the open cross-transaction record batch into
 ** the current transaction's WAL frame stream; free it at cache teardown. */
 SQLITE_PRIVATE void sqlite3BfBtreeGroupStagePending(Btree *p);

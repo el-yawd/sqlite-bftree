@@ -7028,6 +7028,58 @@ static SQLITE_NOINLINE int btreeLast(BtCursor *pCur, int *pRes){
   }
   return rc;
 }
+#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
+/*
+** The largest rowid of pCur's table as this transaction sees it -- base cells
+** merged with buffered INSERTs and DELETEs -- for OP_NewRowid (2026-10-25).
+**
+** SQLite's rowid rule is "one larger than the largest ROWID in the table".
+** Before, BF answered from the base B-tree's last cell plus a per-root
+** "largest rowid ever buffered", monotonic and never cleared.  That broke the
+** rule three ways, all found by SQLite's own test suite: after DELETE or a
+** (savepoint) rollback new rows did not reuse the range (pager2, delete,
+** rowid, ...); a buffered DELETE of the base's last row was ignored; and the
+** value outlived DROP TABLE, so a new table on the reused root page started
+** at the dropped table's maximum -- a REPLACE with an explicit rowid then saw
+** no conflict and skipped its FOREIGN KEY action (fkey2-13.1.2).
+**
+** The merged view already exists for READ cursors: the reverse merge scan.
+** Ask a temporary read cursor on the same table for its last row.
+**
+** The write cursor is then positioned exactly as stock's OP_NewRowid leaves
+** it: on the base tree's last cell (btreeLast -- no flush; buffered rows stay
+** buffered).  Code after OP_NewRowid relies on that: sqlite3BtreeTransferRow
+** sizes the cell from pDest->pPage, and a cursor left unpositioned segfaulted
+** there (trigger2, INSERT ... SELECT transfer optimisation).  The base last
+** cell is not the merged last, which is fine: OP_Insert's append shortcut
+** checks the key against the cursor before trusting the position.
+**
+** Returns SQLITE_OK with *pEmpty set, or an error.  SQLITE_NOTFOUND: no BF
+** cache on this pager, and the caller uses sqlite3BtreeLast as stock does.
+*/
+int sqlite3BfBtreeExactLastRowid(BtCursor *pCur, i64 *piKey, int *pEmpty){
+  BtCursor *pTmp;
+  int rc;
+  *pEmpty = 1;
+  if( sqlite3PagerGetBfCache(pCur->pBt->pPager)==0 ) return SQLITE_NOTFOUND;
+  pTmp = (BtCursor*)sqlite3Malloc(sqlite3BtreeCursorSize());
+  if( pTmp==0 ) return SQLITE_NOMEM_BKPT;
+  sqlite3BtreeCursorZero(pTmp);
+  rc = sqlite3BtreeCursor(pCur->pBtree, pCur->pgnoRoot, 0, 0, pTmp);
+  if( rc==SQLITE_OK ){
+    rc = sqlite3BtreeLast(pTmp, pEmpty);
+    if( rc==SQLITE_OK && *pEmpty==0 ) *piKey = sqlite3BtreeIntegerKey(pTmp);
+    sqlite3BtreeCloseCursor(pTmp);
+  }
+  sqlite3_free(pTmp);
+  if( rc==SQLITE_OK ){
+    int bBaseEmpty;
+    rc = btreeLast(pCur, &bBaseEmpty);
+  }
+  return rc;
+}
+#endif
+
 #ifdef SQLITE_BF_CONCURRENT
 static int btreeLastBody(BtCursor*, int*);
 int sqlite3BtreeLast(BtCursor *pCur, int *pRes){
@@ -7076,15 +7128,6 @@ BF_RS_BODY(sqlite3BtreeLast, btreeLastBody)(BtCursor *pCur, int *pRes){
   }
 #endif
 #ifndef SQLITE_OMIT_BF_CACHE
-# if defined(SQLITE_BF_INSERT_BUFFERING)
-  /* If the cache can report this table's largest buffered rowid, OP_NewRowid
-  ** no longer needs the rows materialised (it takes the max of the two), so
-  ** skip the flush entirely -- it was running once per appended row. */
-  {
-    i64 bfMaxIgnored;
-    if( sqlite3BfBtreeMaxBufferedRowid(pCur, &bfMaxIgnored) ) goto bf_last_no_flush;
-  }
-# endif
   /* Flush BF-buffered inserts before locating the last entry.  OP_NewRowid
   ** uses BtreeLast to find the maximum rowid; if the most recent inserts are
   ** still buffered in the BF mini-page, the base B-tree's last rowid is stale
@@ -7092,9 +7135,6 @@ BF_RS_BODY(sqlite3BtreeLast, btreeLastBody)(BtCursor *pCur, int *pRes){
   ** the buffered row.  If a flush occurs, saveAllCursors moves this cursor
   ** to CURSOR_REQUIRESEEK, which also disarms the BTCF_AtLast shortcut. */
   (void)sqlite3BfBtreePrepareForScan(pCur);
-# if defined(SQLITE_BF_INSERT_BUFFERING)
-bf_last_no_flush:
-# endif
 #endif
 
   /* If the cursor already points to the last entry, this is a no-op. */
