@@ -11,3 +11,6 @@ leak-*
 .claude/settings.local.json
 .claude/*.lock
 .claude/projects/
+/build-test/
+/build-test-stock/
+/build-test-noconc/

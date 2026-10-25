@@ -3947,3 +3947,35 @@ These are bbtree lessons 2 and 3.
   - YCSB A/B, buffered and per-request-txn cells: no model; report as measured.
 - Still open: SQLite's own test suite with BF forced on, an external correctness holdout
   nobody tuned against.
+
+### 2026-10-25 (cont.) — Claude Opus 5.5 — SQLite's own test suite against BF: 1,776 errors in 79 scripts (stock 0)
+
+- Owner: SQLite's test suite is the right external correctness holdout.  Every oracle in
+  `bench/` is self-written.
+- Infrastructure:
+  - `SQLITE_BF_DEFAULT_ON` installs the BF pcache at init when none is configured;
+  - restored upstream `ext/session/sqlite3changebatch.*`, which the BC merge dropped;
+  - two guard fixes so a stock testfixture compiles.
+  - How to run, baseline and triage: `test/bf/SQLITE_SUITE.md`.
+- Results, `veryquick`:
+
+  | build | result |
+  |---|---|
+  | stock | 0 errors / 329,808 tests |
+  | BF + OMIT_CONCURRENT (the thesis build) | 1,776 errors / 329,114 tests, 79 scripts, 2 hangs (e_walckpt, sharedA) |
+  | with concurrency compiled in | +7 concurrent*.test |
+
+- **This invalidates any "drop-in replacement" claim until triaged.**  The first pass
+  (`SQLITE_SUITE.md`) finds:
+  - wrong answers and unenforced constraints: fkey2, conflict3, in3, triggerA, vtab1,
+    index-entry mismatches;
+  - the known rowid-allocation deviation (pager2 alone 972 errors);
+  - corruption masked by the cache;
+  - locking-semantics differences;
+  - internal-accounting differences, which may be expected but each needs a reason.
+- Exact next action: owner to prioritise.  Proposed order:
+  1. hangs;
+  2. wrong answers / constraints;
+  3. rowid allocation (one root cause, ~1,000 errors);
+  4. analyse corruption and locking;
+  5. justify or fix the accounting differences.

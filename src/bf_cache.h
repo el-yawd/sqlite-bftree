@@ -28,8 +28,8 @@
 /* Forward declarations */
 /* C1: the BEGIN CONCURRENT row-level machinery exists only in a buffering
 ** build with concurrency compiled in. */
-#if defined(SQLITE_BF_INSERT_BUFFERING) && !defined(SQLITE_OMIT_CONCURRENT) \
- && !defined(SQLITE_BF_CONCURRENT)
+#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING) \
+ && !defined(SQLITE_OMIT_CONCURRENT) && !defined(SQLITE_BF_CONCURRENT)
 # define SQLITE_BF_CONCURRENT 1     /* also defined early by sqliteInt.h */
 #endif
 typedef struct BfCache BfCache;

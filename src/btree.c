@@ -1023,7 +1023,7 @@ static int saveCursorPosition(BtCursor *pCur){
   ** just the rowid (captured by saveCursorKey above), so drop the flag and let
   ** the restore re-seek (possibly re-serving from BF) from a clean state. */
   pCur->curFlags &= ~(BTCF_ValidNKey|BTCF_ValidOvfl|BTCF_AtLast|BTCF_BfLeaf);
-#if defined(SQLITE_BF_INSERT_BUFFERING)
+#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
   /* The parked leaf is being released; a merge cursor can no longer be ON a
   ** buffered insert.  bfMerge is kept so btreeRestoreCursorPosition bails. */
   pCur->bfOnMini = 0;
