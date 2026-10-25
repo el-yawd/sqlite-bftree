@@ -4010,3 +4010,31 @@ These are bbtree lessons 2 and 3.
   (e_walckpt, sharedA).  Quick gate 24/24; full gate 63/63 before the DEFAULT_ON removal.
 - Next: the hangs, then the remaining wrong-answer scripts (conflict3, triggerA, exclusive,
   tkt2409, tkt-313723c356, incrblob2, e_blobopen).
+
+### 2026-10-25 (cont.) — Claude Opus 5.5 — SQLite suite, round 2: checkpoint semantics (the e_walckpt hang)
+
+- **Hang.**  A PASSIVE checkpoint ran on the same thread as another checkpoint's frame
+  writes (VFS callback).
+  - BF's region step opens a write transaction.
+  - Its BUSY loop invoked the busy handler, which the test never lets stop.
+  - SQLite's contract: PASSIVE never invokes the busy handler.
+  - Fix: `nBusy=-1` around the region step for PASSIVE (SQLite's idiom in
+    `sqlite3InvokeBusyHandler`).
+- **SQLITE_BUSY for a concurrent checkpoint.**  Only stock's backfill held the checkpoint
+  lock.  A checkpoint attempted during the region commit therefore saw a mere writer and
+  succeeded.
+  - `sqlite3WalBfCkptLock/Unlock` now hold the checkpoint lock across the region step.
+    Lock order CKPT then WRITE is stock's own (FULL).
+  - A PASSIVE checkpoint skipped for a writer reports the log's frame/backfill counts
+    (`sqlite3WalBfLogCounts`), not -1/-1, which SQLite reserves for errors.
+  - The old "BUSY -> OK" mapping is kept for the writer case.  It is also what keeps an
+    auto-checkpoint from turning a committed COMMIT into BUSY.  The default WAL hook ignores
+    the result anyway (main.c).
+- **Stated limits (documented, not fixed):**
+  1. **No checkpoint progress under a concurrent writer.**  The region step needs the WRITE
+     lock; stock checkpoints "as many frames as possible".  Data stays in the WAL.  Fixing
+     it means a region write without a write transaction: a redesign.
+  2. **Format version 3 while a region exists.**  Stock refuses the file.  Deliberate,
+     design docs.
+- e_walckpt: hang gone; 3.2.3 passes.  Remaining: byte/write counts (3.2.1, 3.2.2, 6.2,
+  6.4) and limit 1.  `gate --full --jobs 4` 63/63.

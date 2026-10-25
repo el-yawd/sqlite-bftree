@@ -14888,22 +14888,45 @@ int sqlite3BtreeCheckpoint(Btree *p, int eMode, int *pnLog, int *pnCkpt){
       rc = SQLITE_LOCKED;
     }else{
 #if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
-      rc = bfCheckpointMaterialize(p, 0);
-      /* A PASSIVE checkpoint does what it can and never fails for a lock --
-      ** the auto-checkpoint after every large enough COMMIT is one, and its
-      ** result becomes that COMMIT's result (sqlite3Step / doWalCallbacks).
-      ** Since C4b the region step needs the write lock; when another writer
-      ** holds it, skip the whole checkpoint -- the backfill too, which without
-      ** the region commit has no cap -- and report success.  Before this, a
-      ** COMMIT that had committed returned SQLITE_BUSY, and an application
-      ** retrying it applied the transaction twice. */
-      if( (rc==SQLITE_BUSY || rc==SQLITE_BUSY_SNAPSHOT)
-       && eMode==SQLITE_CHECKPOINT_PASSIVE ){
-        rc = SQLITE_OK;
+      /* The region step and stock's backfill are ONE checkpoint, under the
+      ** checkpoint lock throughout: another checkpoint gets SQLITE_BUSY in
+      ** every mode, as SQLite specifies (wal.c, sqlite3WalBfCkptLock). */
+      int bSkipped = 0;
+      rc = sqlite3PagerBfCkptLock(pBt->pPager);
+      if( rc==SQLITE_OK ){
+        /* SQLite's checkpoint contract: PASSIVE "does not invoke the busy-
+        ** handler callback" (FULL/RESTART/TRUNCATE do, to wait for writers).
+        ** The region step opens a write transaction, whose BUSY retry loop
+        ** calls the busy handler -- so a PASSIVE checkpoint against a held
+        ** WRITE lock retried for as long as the handler said so: forever in
+        ** e_walckpt 3.2.2 (2026-10-25).  nBusy<0 is how
+        ** sqlite3InvokeBusyHandler is told not to call it. */
+        if( eMode==SQLITE_CHECKPOINT_PASSIVE ){
+          int nBusySaved = p->db->busyHandler.nBusy;
+          p->db->busyHandler.nBusy = -1;
+          rc = bfCheckpointMaterialize(p, 0);
+          p->db->busyHandler.nBusy = nBusySaved;
+        }else{
+          rc = bfCheckpointMaterialize(p, 0);
+        }
+        /* A writer holds the WRITE lock the region step needs.  PASSIVE
+        ** never fails for that: stock's would succeed, checkpointing what it
+        ** safely could.  BF can checkpoint nothing -- the backfill has no cap
+        ** without the region commit -- so skip it and report the log's counts.
+        ** (This is also what keeps an auto-checkpoint from turning a COMMIT
+        ** that committed into SQLITE_BUSY.) */
+        if( (rc==SQLITE_BUSY || rc==SQLITE_BUSY_SNAPSHOT)
+         && eMode==SQLITE_CHECKPOINT_PASSIVE ){
+          sqlite3PagerBfLogCounts(pBt->pPager, pnLog, pnCkpt);
+          rc = SQLITE_OK;
+          bSkipped = 1;
+        }
+        sqlite3PagerBfCkptUnlock(pBt->pPager);
+      }else{
         if( pnLog ) *pnLog = -1;
         if( pnCkpt ) *pnCkpt = -1;
-      }else
-      if( rc==SQLITE_OK )
+      }
+      if( rc==SQLITE_OK && !bSkipped )
 #endif
       rc = sqlite3PagerCheckpoint(pBt->pPager, p->db, eMode, pnLog, pnCkpt);
 #ifdef SQLITE_BF_MCONN_TRACE

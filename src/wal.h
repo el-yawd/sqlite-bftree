@@ -68,6 +68,9 @@
 #  define sqlite3WalBfGeneration(w,x,y)          (*(y)=0)
 #  define sqlite3WalBfHasStaged(x)               0
 #  define sqlite3WalBfMxFrame(x)                 0
+#  define sqlite3WalBfCkptLock(x)                SQLITE_OK
+#  define sqlite3WalBfCkptUnlock(x)
+#  define sqlite3WalBfLogCounts(x,y,z)
 #  define sqlite3WalBfPrune(x)
 #  define sqlite3WalBfPrunePending(x)            0
 #  define sqlite3WalBfSetCkptCap(x)
@@ -176,6 +179,9 @@ void sqlite3WalBfGeneration(Wal *pWal, u32 *aSalt, u32 *pmxFrame);
 int sqlite3WalBfHasStaged(Wal *pWal);
 /* Record-op ordering and rollback support (see wal.c). */
 u32  sqlite3WalBfMxFrame(Wal *pWal);
+int  sqlite3WalBfCkptLock(Wal *pWal);
+void sqlite3WalBfCkptUnlock(Wal *pWal);
+void sqlite3WalBfLogCounts(Wal *pWal, int *pnLog, int *pnCkpt);
 void sqlite3WalBfPrune(Wal *pWal);
 int  sqlite3WalBfPrunePending(Wal *pWal);
 void sqlite3WalBfStageTake(Wal *pWal, u8 ***papStage, int *pnStage);

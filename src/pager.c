@@ -4808,6 +4808,24 @@ void sqlite3PagerBfWriteUnlockFirst(Pager *pPager){
   if( pPager && pPager->pWal ) sqlite3WalBfWriteUnlockFirst(pPager->pWal);
 #endif
 }
+int sqlite3PagerBfCkptLock(Pager *pPager){
+#ifndef SQLITE_OMIT_WAL
+  if( pPager && pPager->pWal ) return sqlite3WalBfCkptLock(pPager->pWal);
+#endif
+  return SQLITE_OK;
+}
+void sqlite3PagerBfCkptUnlock(Pager *pPager){
+#ifndef SQLITE_OMIT_WAL
+  if( pPager && pPager->pWal ) sqlite3WalBfCkptUnlock(pPager->pWal);
+#endif
+}
+void sqlite3PagerBfLogCounts(Pager *pPager, int *pnLog, int *pnCkpt){
+  if( pnLog ) *pnLog = -1;
+  if( pnCkpt ) *pnCkpt = -1;
+#ifndef SQLITE_OMIT_WAL
+  if( pPager && pPager->pWal ) sqlite3WalBfLogCounts(pPager->pWal, pnLog, pnCkpt);
+#endif
+}
 int sqlite3PagerBfSyncPending(Pager *pPager){
 #ifndef SQLITE_OMIT_WAL
   if( pPager && pPager->pWal ) return sqlite3WalBfSyncPending(pPager->pWal);

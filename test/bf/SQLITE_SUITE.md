@@ -73,6 +73,33 @@ cache object was a BfCache by casting it and testing `szPage > 0`.  With an
 application page cache (tkt2565) that read an arbitrary word and segfaulted.
 It now checks whether the configured pcache2 `xCreate` is BF's.
 
+**Checkpoint semantics (e_walckpt hang).**  SQLite's contract:
+- a PASSIVE checkpoint never invokes the busy handler;
+- a checkpoint attempted while another runs returns SQLITE_BUSY.
+
+BF's checkpoint broke both:
+- its region step opens a write transaction, whose BUSY retry loop called the
+  busy handler, so a PASSIVE checkpoint against a held WRITE lock retried
+  forever (the hang);
+- only stock's backfill held the checkpoint lock.
+
+Now:
+- the busy handler is suspended (`nBusy=-1`, SQLite's own idiom) for PASSIVE;
+- the whole BF checkpoint holds the checkpoint lock (CKPT then WRITE, stock's
+  order);
+- a PASSIVE checkpoint skipped for a writer reports the log's real counts, not
+  -1/-1.
+
+**Stated limits found here, not bugs:**
+- **No checkpoint progress while a writer is active.**  BF's region step needs
+  the WRITE lock, so with a writer active a checkpoint persists nothing:
+  passive.1.4, full/restart/truncate.1.14.  Stock's checkpoints "as many
+  frames as possible".  No data is lost: the records stay in the WAL.
+- **File format version 3** while a region exists (bytes 18/19).  Stock
+  SQLite refuses the file ("file is not a database") instead of silently
+  missing BF's records.  This is deliberate: docs/design/write-path.md and
+  concurrent-engine.md.
+
 ## Triage, first pass (one sample failure per script)
 
 | category | scripts | severity |

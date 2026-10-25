@@ -572,6 +572,7 @@ struct Wal {
   u64 nBfCommit;            /* Commit frames (transactions) written to the WAL */
   u64 nBfLogBytes;          /* C4a: bytes of frames (headers included) written */
   u8 bBfPrune;              /* pBfWal may hold ops past mxFrame (after undo) */
+  u8 bBfCkptHeld;           /* sqlite3WalBfCkptLock holds the checkpoint lock */
   /* C4b (2026-10-18): pBfWal lacks the region's entries (its base ops): it was
   ** rebuilt from the log alone (open, recovery, a new log generation this
   ** connection did not write, read-mark 0).  The btree layer reads the region
@@ -6686,6 +6687,53 @@ void sqlite3WalBfSnapshot(Wal *pWal, u32 *aOut){
 /* The last frame of this connection's snapshot (committed log end). */
 u32 sqlite3WalBfMxFrame(Wal *pWal){
   return pWal ? pWal->hdr.mxFrame : 0;
+}
+
+/*
+** A BF checkpoint is two steps -- the region commit (a write transaction,
+** sqlite3BtreeCheckpoint) and stock's backfill -- and it is ONE checkpoint
+** operation, so it holds the checkpoint lock for both (2026-10-25).  Before,
+** only the backfill held it, and a checkpoint attempted during the region
+** commit succeeded instead of returning SQLITE_BUSY ("If any other process is
+** running a checkpoint operation at the same time, the lock cannot be
+** obtained and SQLITE_BUSY is returned"; SQLite's e_walckpt 3.2.3).  Lock
+** order CKPT then WRITE is stock's own (a FULL checkpoint takes them so).
+** sqlite3WalBfCkptLock returns SQLITE_BUSY when another checkpoint runs; the
+** caller releases with sqlite3WalBfCkptUnlock before stock's checkpoint takes
+** the lock again itself.
+*/
+int sqlite3WalBfCkptLock(Wal *pWal){
+  int rc;
+  if( pWal==0 || pWal->readOnly ) return SQLITE_OK;
+  rc = walLockExclusive(pWal, WAL_CKPT_LOCK, 1);
+  if( rc==SQLITE_OK ) pWal->bBfCkptHeld = 1;
+  return rc;
+}
+void sqlite3WalBfCkptUnlock(Wal *pWal){
+  if( pWal && pWal->bBfCkptHeld ){
+    pWal->bBfCkptHeld = 0;
+    walUnlockExclusive(pWal, WAL_CKPT_LOCK, 1);
+  }
+}
+/*
+** The counts a PASSIVE checkpoint reports when BF skipped it because a writer
+** holds the WRITE lock its region step needs: stock would succeed too, having
+** checkpointed as many frames as it safely could -- BF: none (see the plan,
+** 2026-10-25) -- so report the log's frames and how many are backfilled.
+*/
+void sqlite3WalBfLogCounts(Wal *pWal, int *pnLog, int *pnCkpt){
+  if( pnLog ) *pnLog = -1;
+  if( pnCkpt ) *pnCkpt = -1;
+  if( pWal==0 ) return;
+  if( pnLog ) *pnLog = (int)pWal->hdr.mxFrame;
+  if( pnCkpt && pWal->nWiData>0 && pWal->apWiData[0] ){
+    /* Raw shm read, as sqlite3WalBfAutoCkpt: walCkptInfo() asserts it runs
+    ** inside SEH_TRY. */
+    volatile WalCkptInfo *pInfo =
+        (volatile WalCkptInfo*)&(pWal->apWiData[0][sizeof(WalIndexHdr)/2]);
+    u32 nB = pInfo->nBackfill;
+    *pnCkpt = (int)(nB<=pWal->hdr.mxFrame ? nB : pWal->hdr.mxFrame);
+  }
 }
 
 /* True iff a rollback left record ops past mxFrame that are not pruned yet. */
