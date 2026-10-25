@@ -315,7 +315,7 @@ int sqlite3PagerBfCrossGenDone(Pager*, int bOk, const u32 *aSalt, u32 iMx);
 void sqlite3PagerBfSetLastSeg(Pager*, int bKnown, const u32 *aSalt, u32 iMx);
 int sqlite3PagerBfFramePages(Pager*, u32 iFrom, u32 iTo, u32 **paPg, int *pnPg);
 /* Phase 2 (WAL) rollback: rebuild the record cache from the committed log. */
-typedef u32 (*BfLeafFnP)(void*, u32, const unsigned char*);
+typedef u32 (*BfLeafFnP)(void*, u32, const unsigned char*, int*);
 struct BfKeyRef;
 int sqlite3PagerBfReplayLog(Pager *pPager, BfCache *pBf, int *pbAllDurable,
                             BfLeafFnP xLeaf, void *pLeafArg);

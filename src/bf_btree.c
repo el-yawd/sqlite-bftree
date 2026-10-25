@@ -168,7 +168,8 @@ typedef struct BfApplyRecCtx BfApplyRecCtx;
 struct BfApplyRecCtx {
   BtCursor *pCur;    /* write cursor positioned on the target table */
   int nApplied;      /* records successfully written */
-  int nErrors;       /* records that failed (non-fatal) */
+  int nErrors;       /* records that failed */
+  int rc;            /* the first failure; it stops the replay */
 #ifdef SQLITE_BF_RECOVERY_TRACE
   Pgno ownerPgno;    /* logged leaf identity being diagnosed */
 #endif
@@ -177,6 +178,15 @@ struct BfApplyRecCtx {
 /*
 ** Apply one BFOP_INSERT or BFOP_DELETE record to the base B-tree.
 ** Called by sqlite3BfMiniPageIterate during a table flush.
+**
+** The first failure stops the replay.  A btree write that fails (NOMEM in a
+** balance, an I/O error journalling a page) may leave the tree inconsistent;
+** SQLite's answer is to fail the statement and let the statement or
+** transaction rollback restore the pages, never to keep writing.  This used
+** to count the failure and carry on, and every caller up to the commit
+** ignored it: under a journal-mode COMMIT the transaction committed without
+** the rows the failed flush should have written (triggerA-3 malloc tests,
+** 2026-10-25).  See bfFlushFail.
 */
 static int bfApplyOneRecord(void *pCtx, const u8 *pKey, int nKey,
                             const u8 *pVal, int nVal, u8 opType){
@@ -207,7 +217,8 @@ static int bfApplyOneRecord(void *pCtx, const u8 *pKey, int nKey,
             pCur->pBt->nPage, rc);
     if( rc!=SQLITE_OK ){
       ctx->nErrors++;
-      return 0;
+      ctx->rc = rc;
+      return rc;
     }
 #endif
 
@@ -222,6 +233,8 @@ static int bfApplyOneRecord(void *pCtx, const u8 *pKey, int nKey,
       ctx->nApplied++;
     }else{
       ctx->nErrors++;
+      ctx->rc = rc;
+      return rc;
     }
   }else if( opType==BFOP_DELETE ){
     i64 rowid = 0;
@@ -236,9 +249,11 @@ static int bfApplyOneRecord(void *pCtx, const u8 *pKey, int nKey,
       ctx->nApplied++;
     }else{
       ctx->nErrors++;
+      ctx->rc = rc;
+      return rc;
     }
   }
-  return 0;  /* always continue iteration */
+  return 0;
 }
 
 /*
@@ -246,8 +261,8 @@ static int bfApplyOneRecord(void *pCtx, const u8 *pKey, int nKey,
 ** base B-tree using a temporary write cursor.  Called by both the
 ** per-table pre-scan flush and the commit-time full flush.
 **
-** Returns SQLITE_OK on success (even if some records couldn't be applied —
-** those remain dirty and will be retried on the next flush).
+** Returns SQLITE_OK on success, else the first error; a failed base write
+** also makes the error sticky (bfFlushFail) and leaves the records dirty.
 */
 /*
 ** Remember that a flush applied leaf `leaf`'s buffered records to base pages in
@@ -292,6 +307,39 @@ static void bfNoteFlushed(BfCache *pBf, Btree *pBtree, BfMiniPage *pMini,
   pBf->nFlushed++;
 }
 
+/*
+** A flush failed part-way through writing base pages.  Make the failure
+** sticky, like the pager's errCode: until a rollback restores the pages that
+** were being written, no further flush runs on the tree and every BF-aware
+** btree entry point, and the commit, return rc (sqlite3BfBtreeFlushRc).
+** iFlushSp is the pager savepoint depth at the failure: the failed writes are
+** journalled by savepoint iFlushSp-1, so a rollback to that savepoint or an
+** older one undoes them (sqlite3BfBtreeFlushUndone).  With no savepoint open
+** only a full rollback does.
+*/
+static int bfFlushFail(BfCache *pBf, Btree *pBtree, int rc){
+  if( pBf->rcFlush==SQLITE_OK ){
+    pBf->rcFlush = rc;
+    pBf->iFlushSp = sqlite3PagerNSavepoint(pBtree->pBt->pPager);
+  }
+  return rc;
+}
+int sqlite3BfBtreeFlushRc(Btree *p){
+  BfCache *pBf;
+  if( p==0 || p->pBt==0 ) return SQLITE_OK;
+  pBf = sqlite3PagerGetBfCache(p->pBt->pPager);
+  return pBf ? pBf->rcFlush : SQLITE_OK;
+}
+void sqlite3BfBtreeFlushUndone(Btree *p, int iSavepoint){
+  BfCache *pBf;
+  if( p==0 || p->pBt==0 ) return;
+  pBf = sqlite3PagerGetBfCache(p->pBt->pPager);
+  if( pBf && pBf->rcFlush!=SQLITE_OK && iSavepoint<pBf->iFlushSp ){
+    pBf->rcFlush = SQLITE_OK;
+    pBf->iFlushSp = 0;
+  }
+}
+
 static int bfFlushOneMiniPage(BfCache *pBf, Btree *pBtree, Pgno pgnoRoot,
                                BfMiniPage *pMini){
   BtCursor tmpCur;
@@ -299,6 +347,7 @@ static int bfFlushOneMiniPage(BfCache *pBf, Btree *pBtree, Pgno pgnoRoot,
   int rc;
 
   if( !pBf || !pBtree || pgnoRoot==0 || !pMini ) return SQLITE_OK;
+  if( pBf->rcFlush!=SQLITE_OK ) return pBf->rcFlush;
 #ifdef SQLITE_BF_RECOVERY_TRACE
   fprintf(stderr, "BFFLUSH owner=%u root=%u records=%d stale=%d nPage=%u\n",
           pMini->ownerPgno, pgnoRoot, sqlite3BfMiniPageCount(pMini),
@@ -358,7 +407,13 @@ static int bfFlushOneMiniPage(BfCache *pBf, Btree *pBtree, Pgno pgnoRoot,
   pBf->pgnoRootForFlush = 0;
   pBf->pgnoFlushOwner = 0;
 
-  /* Mark applied records clean; leave failed ones dirty for retry. */
+  /* Sticky even when the cursor never opened and nothing was written: some
+  ** callers (bfFlushTableDirty) cannot report an error, and would go on to
+  ** mutate the base with this leaf still dirty. */
+  if( rc==SQLITE_OK ) rc = ctx.rc;
+  if( rc!=SQLITE_OK ) return bfFlushFail(pBf, pBtree, rc);
+
+  /* Every record reached the base: mark them clean. */
   if( ctx.nErrors==0 ){
     bfNoteFlushed(pBf, pBtree, pMini, (u32)pgnoRoot);
     sqlite3BfMiniPageMarkClean(pMini);
@@ -383,6 +438,7 @@ typedef struct BfFlushAllCtx BfFlushAllCtx;
 struct BfFlushAllCtx {
   BfCache *pBf;
   Btree   *pBtree;
+  int      rc;       /* first error; stops the walk */
 };
 
 
@@ -398,13 +454,15 @@ static int bfFlushAllCallback(void *pCtx, u32 pgno, BfMapEntry *pEntry){
   /* Mini-pages are keyed by LEAF pgno (Phase 1); the replay cursor must be
   ** opened on the owning TABLE root, recorded in the slab by bfTagLeafRoot. */
   if( pMini->rootPgno<=1 ) return 0;
-  bfFlushOneMiniPage(ctx->pBf, ctx->pBtree, (Pgno)pMini->rootPgno, pMini);
-  return 0;
+  ctx->rc = bfFlushOneMiniPage(ctx->pBf, ctx->pBtree, (Pgno)pMini->rootPgno,
+                               pMini);
+  return ctx->rc!=SQLITE_OK;
 }
 
 /*
 ** Flush ALL dirty mini-pages in pBf to their base B-tree tables.
-** Called at commit time before sqlite3PagerCommitPhaseOne.
+** Called at commit time before sqlite3PagerCommitPhaseOne.  Returns the first
+** error; every caller must propagate it (see bfApplyOneRecord).
 */
 int sqlite3BfBtreeFlushAllDirty(Btree *p){
   BfCache *pBf;
@@ -416,17 +474,21 @@ int sqlite3BfBtreeFlushAllDirty(Btree *p){
 
   ctx.pBf    = pBf;
   ctx.pBtree = p;
+  ctx.rc     = SQLITE_OK;
 
   /* Without a write transaction nothing can be materialised (see
   ** bfFlushOneMiniPage); leave the records dirty rather than declaring them
   ** flushed. */
   if( p->inTrans!=TRANS_WRITE ) return SQLITE_OK;
 
+  if( pBf->rcFlush!=SQLITE_OK ) return pBf->rcFlush;
+
   pBf->bSweepAll = 1;
   if( sqlite3BfDirtyListIterate(pBf, bfFlushAllCallback, &ctx) ){
     sqlite3BfMapIterate(pBf, bfFlushAllCallback, &ctx);   /* list overflowed */
   }
   pBf->bSweepAll = 0;
+  if( ctx.rc!=SQLITE_OK ) return ctx.rc;   /* records stay dirty */
   pBf->bDirtyInserts = 0;  /* all buffered inserts materialised */
   return SQLITE_OK;
 }
@@ -895,7 +957,9 @@ static int bfFlushTableCallback(void *pCtx, u32 pgno, BfMapEntry *pEntry){
   if( pMini->rootPgno<=1 || (Pgno)pMini->rootPgno!=ctx->root ) return 0;
   if( !sqlite3BfMiniPageIsDirty(pMini) ) return 0;
 
-  bfFlushOneMiniPage(ctx->pBf, ctx->pBtree, (Pgno)pMini->rootPgno, pMini);
+  if( bfFlushOneMiniPage(ctx->pBf, ctx->pBtree, (Pgno)pMini->rootPgno, pMini) ){
+    return 1;          /* sticky now: the caller reports it (FlushRc) */
+  }
   ctx->nFlushed++;
   return 0;
 }
@@ -912,6 +976,7 @@ static int bfFlushTableDirty(BfCache *pBf, Btree *pBtree, Pgno pgnoRoot){
   BfFlushTableCtx ctx;
   if( !pBf || !pBtree || pgnoRoot<=1 ) return 0;
   if( pBf->bBypassActive || pBf->bMergingActive ) return 0;
+  if( pBf->rcFlush!=SQLITE_OK ) return 0;   /* see bfFlushFail */
   /* Nothing buffered anywhere ⇒ nothing to materialise.  Skips a full map walk
   ** on every mutation of a table that has no dirty records. */
   if( !pBf->bDirtyInserts ) return 0;
@@ -954,6 +1019,52 @@ int sqlite3BfBtreeFlushTableForMutation(BtCursor *pCur){
   pBf = btreeGetBfCache(pCur->pBt);
   if( !pBf ) return 0;
   return bfFlushTableDirty(pBf, pCur->pBtree, pCur->pgnoRoot);
+}
+
+/*
+** Incremental-blob write support (sqlite3BtreePutData).  Merge the cursor's
+** table so the row it is on has a base cell to patch; the merge saves the
+** cursor, which the caller restores.  Returns the merge's error, if any.
+*/
+int sqlite3BfBtreeBlobWriteBegin(BtCursor *pCur){
+  BfCache *pBf;
+  if( !pCur || !pCur->pBt || !pCur->curIntKey || pCur->pgnoRoot<=1 ){
+    return SQLITE_OK;
+  }
+  pBf = btreeGetBfCache(pCur->pBt);
+  if( !pBf ) return SQLITE_OK;
+  (void)bfFlushTableDirty(pBf, pCur->pBtree, pCur->pgnoRoot);
+  return pBf->rcFlush;
+}
+
+/*
+** The base cell under pCur is about to be changed in place, bypassing
+** sqlite3BtreeInsert and with it sqlite3BfBtreeCacheRecord: drop the record
+** cache's clean copy of the row, or later reads serve the old bytes.  There is
+** no single-record removal; dropping the leaf's clean records is correct (a
+** dirty record cannot be here, the caller merged the table first).  A
+** full-page copy is dropped by pager_write itself.
+*/
+void sqlite3BfBtreeForgetRow(BtCursor *pCur){
+  BfCache *pBf;
+  BfMapEntry *pEntry;
+  u32 leaf;
+  if( !pCur || !pCur->pBt || !pCur->curIntKey ) return;
+  pBf = btreeGetBfCache(pCur->pBt);
+  if( !pBf ) return;
+  leaf = bfCursorLeafPgno(pCur);
+  if( leaf==0 ) return;
+  pEntry = sqlite3BfMapLookup(pBf, leaf);
+  if( pEntry && pEntry->locType==BF_LOC_MINI && pEntry->pPage ){
+    (void)sqlite3BfMiniPageDropClean((BfMiniPage*)pEntry->pPage);
+    pBf->nStaleCacheDrop++;
+  }
+}
+
+/* True while a BF merge replays buffered records into the base tree. */
+int sqlite3BfBtreeMerging(BtShared *pBt){
+  BfCache *pBf = pBt ? sqlite3PagerGetBfCache(pBt->pPager) : 0;
+  return pBf!=0 && pBf->bBypassActive;
 }
 
 /* -------------------------------------------------------------------------
@@ -1131,6 +1242,7 @@ void sqlite3BfBtreeReplayStat(Btree *p, u64 *aOut){
   aOut[23] = pBf ? pBf->nRegionSeed : 0;
   aOut[24] = pBf ? pBf->nRegionCross : 0;
   aOut[25] = pBf ? pBf->nDiscardCarry : 0;
+  aOut[26] = pBf ? pBf->nOwnMoved : 0;
 }
 
 void sqlite3BfBtreeUpgradeShedStat(Btree *p, u64 *pnShed){
@@ -1360,8 +1472,8 @@ static int bfKeyInRangeCallback(void *pCtx, u32 root, const u8 *pKey){
   }
   return BFWAL_OK;
 }
-static u32 bfLeafForKeyCb(void *pArg, u32 root, const u8 *pKey){
-  return sqlite3BfLeafForKey(pArg, root, pKey);
+static u32 bfLeafForKeyCb(void *pArg, u32 root, const u8 *pKey, int *pRc){
+  return sqlite3BfLeafForKey(pArg, root, pKey, pRc);
 }
 
 /*
@@ -1376,9 +1488,125 @@ static u32 bfLeafForKeyCb(void *pArg, u32 root, const u8 *pKey){
 ** marked logged.  SQLITE_FULL: the replay did not fit (the caller rebuilds in
 ** full, which can resize the ring).
 */
+/*
+** Leaves the incremental replay must drop although the change did not write
+** them (2026-10-25).  A balance moves keys off a leaf it does not rewrite:
+** balance_nonroot frees a leaf after copying its cells to a sibling, and a
+** freed page is not written -- only the sibling and the parent are.  The
+** freed leaf's mini-page kept its dirty records, which the merge scan then
+** returned beside the rows the sibling now holds: a reader saw keys twice
+** (mconn_oracle seed 6; SQLITE_BF_AUDIT: "dirty record stranded under a leaf
+** that does not own the key").  Ownership is a contiguous key range, so a
+** mini-page whose first and last keys its leaf still owns is in place.
+**
+** Also dropped: a leaf with a dirty record inside one of the ranges aRange,
+** which say "every op of these keys is now in the base pages".  Replay
+** retracts the keys it can name, and it names a range's keys from the record
+** index.  But when crossing a log restart the region's KILLs drop those ops
+** from the index first (bfRegionCrossGen), so the range named nothing and a
+** cached record of a key deleted and merged meanwhile survived: a reader
+** counted a deleted row (mconn_oracle seed 18, 8 readers, small ring).  Clean
+** records are not checked: a stranded clean record is never served (merge
+** scans skip clean records, and a lookup goes to the owning leaf), and a reused
+** page is written, so it is dropped as touched.
+*/
+typedef struct BfOwnCtx BfOwnCtx;
+struct BfOwnCtx {
+  Btree *p;
+  const u32 *aPg; int nPg;     /* leaves already being dropped (unsorted) */
+  const BfKeyRange *aRange; int nRange;
+  u32 *aOut; int nOut, nAlloc; /* leaves found misplaced */
+  int rc;
+};
+static int bfOwnAdd(BfOwnCtx *c, u32 pgno){
+  if( c->nOut>=c->nAlloc ){
+    int nNew = c->nAlloc ? c->nAlloc*2 : 16;
+    u32 *aNew = (u32*)sqlite3_realloc64(c->aOut, (u64)nNew*sizeof(u32));
+    if( aNew==0 ){ c->rc = SQLITE_NOMEM_BKPT; return 1; }
+    c->aOut = aNew;
+    c->nAlloc = nNew;
+  }
+  c->aOut[c->nOut++] = pgno;
+  return 0;
+}
+static int bfOwnCheckCallback(void *pCtx, u32 pgno, BfMapEntry *pEntry){
+  BfOwnCtx *c = (BfOwnCtx*)pCtx;
+  BfMiniPage *pMini;
+  const u8 *pK; int nK, nV, n, i, j;
+  u8 op;
+  if( pgno<=1 || pEntry->locType!=BF_LOC_MINI || pEntry->pPage==0 ) return 0;
+  pMini = (BfMiniPage*)pEntry->pPage;
+  if( pMini->rootPgno<=1 || !sqlite3BfMiniPageIsDirty(pMini) ) return 0;
+  for(i=0; i<c->nPg; i++) if( c->aPg[i]==pgno ) return 0;
+  for(i=0; i<c->nOut; i++) if( c->aOut[i]==pgno ) return 0;  /* list dupes */
+  n = sqlite3BfMiniPageCount(pMini);
+  if( c->nRange>0 ){
+    int r, bHit = 0;
+    for(j=0; j<n && !bHit; j++){
+      if( !sqlite3BfMiniPageAt(pMini, j, &pK, &nK, 0, &nV, &op) || nK!=8 ) continue;
+      if( op!=BFOP_INSERT && op!=BFOP_DELETE ) continue;
+      for(r=0; r<c->nRange; r++){
+        const BfKeyRange *R = &c->aRange[r];
+        if( R->root==pMini->rootPgno
+         && memcmp(pK, R->lo, 8)>=0 && memcmp(pK, R->hi, 8)<=0 ){
+          bHit = 1;
+          break;
+        }
+      }
+    }
+    if( bHit ) return bfOwnAdd(c, pgno);
+  }
+  for(j=0; j<2 && n>0; j++){
+    u32 own;
+    if( !sqlite3BfMiniPageAt(pMini, j ? n-1 : 0, &pK, &nK, 0, &nV, &op) || nK!=8 ){
+      continue;
+    }
+    own = sqlite3BfLeafForKey(c->p->pBt, pMini->rootPgno, pK, &c->rc);
+    if( c->rc!=SQLITE_OK ) return 1;
+    if( own!=pgno ) return bfOwnAdd(c, pgno);
+  }
+  return 0;
+}
+
+static int bfDropReplayPages(BfCache *pBf, Btree *p, const u32 *aPg, int nPg,
+                             const BfKeyRef *aKey, int nKey,
+                             const BfKeyRange *aRange, int nRange);
 static int bfDropReplay(BfCache *pBf, Btree *p, const u32 *aPg, int nPg,
                         const BfKeyRef *aKey, int nKey,
                         const BfKeyRange *aRange, int nRange){
+  BfOwnCtx c;
+  int rc;
+  memset(&c, 0, sizeof(c));
+  c.p = p; c.aPg = aPg; c.nPg = nPg;
+  c.aRange = aRange; c.nRange = nRange;
+  if( sqlite3BfDirtyListIterate(pBf, bfOwnCheckCallback, &c) ){
+    sqlite3BfMapIterate(pBf, bfOwnCheckCallback, &c);    /* list overflowed */
+  }
+  if( c.rc!=SQLITE_OK ){
+    sqlite3_free(c.aOut);
+    return c.rc==SQLITE_NOMEM ? SQLITE_FULL : c.rc;    /* FULL: rebuild */
+  }
+  if( c.nOut==0 ){
+    rc = bfDropReplayPages(pBf, p, aPg, nPg, aKey, nKey, aRange, nRange);
+  }else{
+    u32 *aAll = (u32*)sqlite3_malloc64(sizeof(u32)*(u64)(nPg+c.nOut));
+    if( aAll==0 ){
+      rc = SQLITE_FULL;
+    }else{
+      if( nPg>0 ) memcpy(aAll, aPg, sizeof(u32)*(size_t)nPg);
+      memcpy(&aAll[nPg], c.aOut, sizeof(u32)*(size_t)c.nOut);
+      pBf->nOwnMoved += (u64)c.nOut;
+      rc = bfDropReplayPages(pBf, p, aAll, nPg+c.nOut, aKey, nKey, aRange, nRange);
+      sqlite3_free(aAll);
+    }
+  }
+  sqlite3_free(c.aOut);
+  return rc;
+}
+
+static int bfDropReplayPages(BfCache *pBf, Btree *p, const u32 *aPg, int nPg,
+                             const BfKeyRef *aKey, int nKey,
+                             const BfKeyRange *aRange, int nRange){
   Pager *pPager = p->pBt->pPager;
   BfKeySet ks;
   u64 nDropBefore;
@@ -1531,6 +1759,7 @@ int sqlite3BfBtreeRollbackCanIncr(Btree *p, int nStage){
   if( pBf==0 ) return 0;
   g = (BfGroup*)pBf->pGroupCommit;
   return pBf->bTxnTrack && !pBf->bTxnOverflow && !pBf->bFlushedOom
+      && pBf->rcFlush==SQLITE_OK
       && !pBf->bUnlogOverflow
       && nStage==0 && !(g && (g->nCarry>0 || g->nOpen>0))
       && sqlite3PagerBfSpillCount(p->pBt->pPager)==pBf->nTxnSpill0;
@@ -1818,7 +2047,8 @@ static int bfAuditCallback(void *pCtx, u32 pgno, BfMapEntry *pEntry){
     if( !sqlite3BfMiniPageAt(pMini, i, &pK, &nK, &pV, &nV, &op) || nK!=8 ) continue;
     bUnlogged = sqlite3BfMiniPageDirtyUnloggedAt(pMini, i, 0, 0, 0, 0, 0);
     {
-      u32 own = sqlite3BfLeafForKey(c->pBt, pMini->rootPgno, pK);
+      int rcOwn = SQLITE_OK;   /* audit: a failed descent just skips the check */
+      u32 own = sqlite3BfLeafForKey(c->pBt, pMini->rootPgno, pK, &rcOwn);
       if( own!=0 && own!=pgno ){
         if( op==BFOP_INSERT || op==BFOP_DELETE ){
           bfAuditReport(c, pgno, pMini->rootPgno, pK, op, "dirty record stranded "
@@ -4146,7 +4376,9 @@ static int bfRsOpCallback(void *pCtx, u32 leaf, u32 root,
   {
     /* Capacity: group the op with this transaction's records by the leaf
     ** that holds the key in our tree. */
-    u32 leafNow = sqlite3BfLeafForKeyCached(((BfRsCtx*)pCtx)->pBt, root, pKey);
+    int rcNow = SQLITE_OK;   /* cached pages only: a failure means "not cached" */
+    u32 leafNow = sqlite3BfLeafForKeyCached(((BfRsCtx*)pCtx)->pBt, root, pKey,
+                                            &rcNow);
     if( leafNow==0 ) leafNow = leaf;     /* not cached: the writer's hint */
     if( bfRsOurUnlogged(pBf, leafNow) ){
       bfRsFitAdd((BfRsCtx*)pCtx, leafNow, pKey, nKey, nVal, op);

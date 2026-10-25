@@ -266,6 +266,7 @@ static sqlite3_pcache *bfCacheCreate(int szPage, int szExtra, int bPurgeable){
     BF_ALLOC_TRACE("cache-create-fail", pCache, (int)sz);
     sqlite3BfCircularBufferDestroy(&pCache->base.cb);
     sqlite3BfMapDestroy(&pCache->base);
+    sqlite3_mutex_free(pCache->base.mutex);   /* leaked here (triggerA-3) */
     sqlite3_free(pCache);
     return 0;
   }
@@ -977,7 +978,18 @@ void sqlite3BfCacheCopyOnAccess(BfCache *pCache, BfMapEntry *pEntry){
 ** SQLITE_BF_NO_FULL_PAGE compiles the whole mechanism out.
 */
 #if !defined(SQLITE_BF_NO_FULL_PAGE)
+static int bfFullPageCreate(BfCache*, u32, u32, const u8*);
+/* Caching a clean image is optional: a failed allocation only means the leaf
+** is read from the pager next time, so it is a benign malloc failure in
+** SQLite's sense (cf. pcache1's benignMalloc). */
 int sqlite3BfFullPageCreate(BfCache *pCache, u32 pgno, u32 root, const u8 *aData){
+  int rc;
+  sqlite3BeginBenignMalloc();
+  rc = bfFullPageCreate(pCache, pgno, root, aData);
+  sqlite3EndBenignMalloc();
+  return rc;
+}
+static int bfFullPageCreate(BfCache *pCache, u32 pgno, u32 root, const u8 *aData){
   BfMapEntry *pEntry;
   BfMiniPage *pFull;
   void *pRaw;
@@ -1127,11 +1139,29 @@ int sqlite3BfRecordRead(BfCache *pCache, u32 pgno,
   return BF_NOT_FOUND;  /* Caller should load from disk */
 }
 
+static int bfRecordWrite(BfCache*, u32, const void*, int, const void*, int, u8);
 /*
 ** Write a record to the cache.
 ** Buffers in mini-page when possible.
+**
+** A clean record (BFOP_CACHE / BFOP_PHANTOM) is an optional copy of what the
+** base already says; every caller absorbs its failure and the read falls back
+** to the pager.  Its allocations are therefore benign in SQLite's sense.  A
+** buffered mutation is NOT optional: its SQLITE_NOMEM reaches the statement.
 */
 int sqlite3BfRecordWrite(BfCache *pCache, u32 pgno,
+    const void *pKey, int nKey, const void *pVal, int nVal, u8 opType){
+  int rc;
+  if( opType==BFOP_CACHE || opType==BFOP_PHANTOM ){
+    sqlite3BeginBenignMalloc();
+    rc = bfRecordWrite(pCache, pgno, pKey, nKey, pVal, nVal, opType);
+    sqlite3EndBenignMalloc();
+  }else{
+    rc = bfRecordWrite(pCache, pgno, pKey, nKey, pVal, nVal, opType);
+  }
+  return rc;
+}
+static int bfRecordWrite(BfCache *pCache, u32 pgno,
     const void *pKey, int nKey, const void *pVal, int nVal, u8 opType){
   BfMapEntry *pEntry;
   BfMiniPage *pMini;
@@ -1149,7 +1179,11 @@ int sqlite3BfRecordWrite(BfCache *pCache, u32 pgno,
       int nNew = pCache->nTxnPgAlloc ? pCache->nTxnPgAlloc*2 : 64;
       u32 *aNew = 0;
       if( nNew<=BF_TXN_PG_MAX ){
+        /* Benign: on failure bTxnOverflow sends ROLLBACK down the full
+        ** rebuild, exactly as when the list outgrows BF_TXN_PG_MAX. */
+        sqlite3BeginBenignMalloc();
         aNew = (u32*)sqlite3_realloc64(pCache->aTxnPg, (u64)nNew*sizeof(u32));
+        sqlite3EndBenignMalloc();
       }
       if( aNew==0 ){
         pCache->bTxnOverflow = 1;
@@ -1527,7 +1561,13 @@ static void bfReplayKey(BfReplayCtx *ctx, u32 root, const u8 *pKey, int bRemove)
     pCache->nReplaySuperseded++;
     if( !bRemove ) return;
   }
-  leaf = ctx->xLeaf ? ctx->xLeaf(ctx->pLeafArg, root, pKey) : st.hint;
+  if( ctx->xLeaf ){
+    int rcLeaf = SQLITE_OK;
+    leaf = ctx->xLeaf(ctx->pLeafArg, root, pKey, &rcLeaf);
+    if( rcLeaf!=SQLITE_OK ){ ctx->rc = rcLeaf; return; }
+  }else{
+    leaf = st.hint;
+  }
   if( leaf==0 ){
     if( st.op>=0 ) pCache->nReplayDropped++;   /* nowhere to put it */
     return;

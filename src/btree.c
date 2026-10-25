@@ -1160,6 +1160,15 @@ static int btreeMoveto(
 ** at most one effective restoreCursorPosition() call after each
 ** saveCursorPosition().
 */
+#ifndef SQLITE_OMIT_BF_CACHE
+/* After a BF call that may have flushed: a failed flush (bfFlushFail) leaves
+** buffered rows unmerged, so a read that continues on the base would miss
+** them.  Return the error instead. */
+# define BF_FLUSH_CHECK(pCur) do{ \
+    int rcBf_ = sqlite3BfBtreeFlushRc((pCur)->pBtree); \
+    if( rcBf_!=SQLITE_OK ) return rcBf_; \
+  }while(0)
+#endif
 #if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
 static int bfRegionSeed(BtShared *pBt);   /* C4b, near the checkpoint */
 static int bfRegionCrossGen(Btree*, const BfCrossInfo*, int*, u32*, u32*, int*);
@@ -1180,6 +1189,7 @@ static int btreeRestoreCursorPosition(BtCursor *pCur){
   ** rowid into the now-materialised base.  Correct because no buffers remain. */
   if( pCur->bfMerge ){
     sqlite3BfBtreeMergeBail(pCur);
+    BF_FLUSH_CHECK(pCur);
   }
 #endif
   pCur->eState = CURSOR_INVALID;
@@ -3918,7 +3928,9 @@ static int btreeOpenSavepoint(Btree *p, int nSavepoint){
   Pager *pPager = p->pBt->pPager;
 #ifndef SQLITE_OMIT_BF_CACHE
   if( nSavepoint>sqlite3PagerNSavepoint(pPager) ){
-    sqlite3BfBtreeFlushAllDirty(p);
+    /* The invariant above needs the flush to have succeeded. */
+    int rc = sqlite3BfBtreeFlushAllDirty(p);
+    if( rc!=SQLITE_OK ) return rc;
   }
 #endif
   return sqlite3PagerOpenSavepoint(pPager, nSavepoint);
@@ -4941,6 +4953,13 @@ int sqlite3BtreeCommitPhaseOne(Btree *p, const char *zSuperJrnl){
     BtShared *pBt = p->pBt;
     sqlite3BtreeEnter(p);
 #ifndef SQLITE_OMIT_BF_CACHE
+    /* A flush that failed in this transaction left base pages half-written
+    ** and its records dirty: the transaction must not commit. */
+    rc = sqlite3BfBtreeFlushRc(p);
+    if( rc!=SQLITE_OK ){
+      sqlite3BtreeLeave(p);
+      return rc;
+    }
     /* Materialise BF write-buffered records before the pager commits. */
 # if defined(SQLITE_BF_INSERT_BUFFERING)
     if( sqlite3PagerIsWal(pBt->pPager) && !pBt->bfForceBaseFlush ){
@@ -4965,7 +4984,11 @@ int sqlite3BtreeCommitPhaseOne(Btree *p, const char *zSuperJrnl){
       /* Non-WAL (or write-buffering disabled): flush buffered inserts straight
       ** to their base B-tree pages.  With journal_mode=OFF / synchronous=OFF
       ** this is the only "persistence" step for BF-buffered rows. */
-      sqlite3BfBtreeFlushAllDirty(p);
+      rc = sqlite3BfBtreeFlushAllDirty(p);
+      if( rc!=SQLITE_OK ){
+        sqlite3BtreeLeave(p);
+        return rc;
+      }
 # if defined(SQLITE_BF_INSERT_BUFFERING)
       /* The checkpoint's materialisation commit still rides the WAL: log the
       ** CLEARs of what it just flushed (no-op outside WAL mode). */
@@ -5295,6 +5318,10 @@ int sqlite3BtreeRollback(Btree *p, int tripCode, int writeOnly){
     if( rc2!=SQLITE_OK ){
       rc = rc2;
     }
+#ifndef SQLITE_OMIT_BF_CACHE
+    /* The pages a failed flush half-wrote are restored. */
+    sqlite3BfBtreeFlushUndone(p, -1);
+#endif
 
     /* The rollback may have destroyed the pPage1->aData value.  So
     ** call btreeGetPage() on page 1 again to make
@@ -5433,6 +5460,7 @@ int sqlite3BtreeSavepoint(Btree *p, int op, int iSavepoint){
         ** savepoint (no write statement ran after it was created), the
         ** pager rollback above was a no-op, and any dirty BF records
         ** predate the savepoint — they must be kept, not discarded. */
+        sqlite3BfBtreeFlushUndone(p, iSavepoint);
 # if defined(SQLITE_BF_INSERT_BUFFERING)
         if( bBfRehydrate ){
           rcBf = sqlite3BfBtreeRollbackRehydrate(p, apBfStage, nBfStage);
@@ -6271,6 +6299,19 @@ static SQLITE_NOINLINE int accessPayloadChecked(
 int sqlite3BtreePayloadChecked(BtCursor *pCur, u32 offset, u32 amt, void *pBuf){
   int rc;
 #ifndef SQLITE_OMIT_BF_CACHE
+  /* Serve from the record cache first, exactly as sqlite3BtreePayload does.
+  ** A row that exists only as a buffered record (bfOnMini) has no base cell:
+  ** accessPayload read the neighbour cell's bytes or reported CORRUPT, so
+  ** sqlite3_blob_read of a committed-but-unmerged row returned nothing
+  ** (incrblob2-5.6, 2026-10-25; any WAL-mode blob read of a recent row). */
+  if( pCur->eState!=CURSOR_VALID ){
+    if( pCur->eState==CURSOR_INVALID ) return SQLITE_ABORT;
+    rc = btreeRestoreCursorPosition(pCur);
+    if( rc ) return rc;
+    if( pCur->eState!=CURSOR_VALID ) return SQLITE_ABORT;
+  }
+  rc = sqlite3BfBtreeFetchPayload(pCur, offset, amt, pBuf);
+  if( rc!=SQLITE_NOTFOUND ) return rc;
   /* The blob interface reads via accessPayload (physical page); a BF-served
   ** cursor has no leaf, so re-descend onto the real one first. */
   if( (pCur->curFlags & BTCF_BfLeaf) && pCur->eState==CURSOR_VALID ){
@@ -6906,12 +6947,14 @@ BF_RS_BODY(sqlite3BtreeFirst, btreeFirstBody)(BtCursor *pCur, int *pRes){
   if( !bMerge )
 # endif
   (void)sqlite3BfBtreePrepareForScan(pCur);
+  BF_FLUSH_CHECK(pCur);
 #endif
   rc = moveToRoot(pCur);
 #if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
   if( bMerge && rc==SQLITE_EMPTY ){
     /* Base tree empty but inserts may be buffered: flush and re-root plain. */
     sqlite3BfBtreeMergeBail(pCur);
+    BF_FLUSH_CHECK(pCur);
     bMerge = 0;
     rc = moveToRoot(pCur);
   }
@@ -6925,6 +6968,7 @@ BF_RS_BODY(sqlite3BtreeFirst, btreeFirstBody)(BtCursor *pCur, int *pRes){
        sqlite3BfBtreePrepareForScan(pCur) ){
       /* Safety net (non-merge): handles records left dirty after the pre-flush
       ** above.  saveAllCursors() set pCur to CURSOR_REQUIRESEEK — re-root. */
+      BF_FLUSH_CHECK(pCur);
       rc = moveToRoot(pCur);
       if( rc==SQLITE_EMPTY ){
         *pRes = 1;
@@ -7135,6 +7179,7 @@ BF_RS_BODY(sqlite3BtreeLast, btreeLastBody)(BtCursor *pCur, int *pRes){
   ** the buffered row.  If a flush occurs, saveAllCursors moves this cursor
   ** to CURSOR_REQUIRESEEK, which also disarms the BTCF_AtLast shortcut. */
   (void)sqlite3BfBtreePrepareForScan(pCur);
+  BF_FLUSH_CHECK(pCur);
 #endif
 
   /* If the cursor already points to the last entry, this is a no-op. */
@@ -7219,7 +7264,8 @@ static int btreeBfParkOnMini(BtCursor *pCur, i64 intKey){
 */
 int sqlite3BtreeBfVacuum(Btree *p, int bAfter){
   if( !bAfter ){
-    sqlite3BfBtreeFlushAllDirty(p);
+    int rc = sqlite3BfBtreeFlushAllDirty(p);
+    if( rc!=SQLITE_OK ) return rc;
 # if defined(SQLITE_BF_INSERT_BUFFERING)
     /* Stage the CLEARs NOW: sqlite3BtreeCopyFile commits main through
     ** sqlite3PagerCommitPhaseOne directly (backup.c), bypassing
@@ -7232,6 +7278,21 @@ int sqlite3BtreeBfVacuum(Btree *p, int bAfter){
     sqlite3BfBtreeClearCache(p);
   }
   return SQLITE_OK;
+}
+
+/*
+** sqlite3_db_cacheflush(): "any dirty pages in the pager-cache that are not
+** currently in use are written out to disk".  A write transaction's buffered
+** records are its dirty state as much as its dirty pages are, so merge them
+** into pages first; the pager then writes those out with the rest.  Without
+** this the flush wrote nothing a buffered INSERT had done (cacheflush.test).
+*/
+int sqlite3BtreeBfCacheFlush(Btree *p){
+  int rc;
+  sqlite3BtreeEnter(p);
+  rc = sqlite3BfBtreeFlushAllDirty(p);
+  sqlite3BtreeLeave(p);
+  return rc;
 }
 
 int sqlite3BtreeBfArmBlind(BtCursor *pCur, i64 iKey){
@@ -7315,7 +7376,8 @@ static int btreeBfServeFromCache(BtCursor *pCur, Pgno chldPg, i64 intKey,
 ** trusted: it can name a page that has since become interior).  Needs the btree mutex and a read lock, which every
 ** replay context holds (snapshot advance, rollback, commit rebase).
 */
-static u32 bfLeafForKey(BtShared *pBt, u32 root, const u8 *pKey, int bCachedOnly){
+static u32 bfLeafForKey(BtShared *pBt, u32 root, const u8 *pKey, int bCachedOnly,
+                        int *pRc){
   i64 intKey = bfDecodeRowid(pKey);
   Pgno pgno = (Pgno)root;
   int depth;
@@ -7328,12 +7390,20 @@ static u32 bfLeafForKey(BtShared *pBt, u32 root, const u8 *pKey, int bCachedOnly
       ** sqlite3BfLeafForKeyCached). */
       pPage = btreePageLookup(pBt, pgno);
       if( pPage==0 ) return 0;
-      if( pPage->isInit==0 && btreeInitPage(pPage)!=SQLITE_OK ){
-        releasePage(pPage);
-        return 0;
+      if( pPage->isInit==0 ){
+        int rc = btreeInitPage(pPage);
+        if( rc!=SQLITE_OK ){
+          releasePage(pPage);
+          *pRc = rc;
+          return 0;
+        }
       }
-    }else if( getAndInitPage(pBt, pgno, &pPage, 0)!=SQLITE_OK ){
-      return 0;
+    }else{
+      /* A failed read is an error, not "no leaf": replay used to count the
+      ** record as dropped and report SQLITE_FULL for a corrupt or unreadable
+      ** page (corruptL-17.2). */
+      int rc = getAndInitPage(pBt, pgno, &pPage, 0);
+      if( rc!=SQLITE_OK ){ *pRc = rc; return 0; }
     }
     if( !pPage->intKey ){ releasePage(pPage); return 0; }
     if( pPage->leaf ){ releasePage(pPage); return (u32)pgno; }
@@ -7356,8 +7426,8 @@ static u32 bfLeafForKey(BtShared *pBt, u32 root, const u8 *pKey, int bCachedOnly
   }
   return 0;
 }
-u32 sqlite3BfLeafForKey(void *pArg, u32 root, const u8 *pKey){
-  return bfLeafForKey((BtShared*)pArg, root, pKey, 0);
+u32 sqlite3BfLeafForKey(void *pArg, u32 root, const u8 *pKey, int *pRc){
+  return bfLeafForKey((BtShared*)pArg, root, pKey, 0, pRc);
 }
 /*
 ** The same descent through pages ALREADY in the pager cache, reading nothing;
@@ -7368,8 +7438,8 @@ u32 sqlite3BfLeafForKey(void *pArg, u32 root, const u8 *pKey){
 ** READ now would come from the old snapshot and outlive the upgrade -- a stale
 ** leaf that served an old row (mwriter_oracle seed 3, 2026-10-18).
 */
-u32 sqlite3BfLeafForKeyCached(void *pArg, u32 root, const u8 *pKey){
-  return bfLeafForKey((BtShared*)pArg, root, pKey, 1);
+u32 sqlite3BfLeafForKeyCached(void *pArg, u32 root, const u8 *pKey, int *pRc){
+  return bfLeafForKey((BtShared*)pArg, root, pKey, 1, pRc);
 }
 #endif
 
@@ -7707,6 +7777,7 @@ moveto_table_finish:
         }
        bf_serve_done:
         if( sqlite3BfBtreeFlushTableForMutation(pCur)>0 ){
+          BF_FLUSH_CHECK(pCur);
           return sqlite3BtreeTableMoveto(pCur, intKey, biasRight, pRes);
         }
         /* Flush was a no-op (bypass/merge in progress): leave the base
@@ -7836,6 +7907,7 @@ static int bfMergeSeek(BtCursor *pCur, i64 intKey, int biasRight, int *pRes){
   rc = bfMergePick(pCur);
   if( rc==SQLITE_DONE ){
     sqlite3BfBtreeMergeBail(pCur);
+    BF_FLUSH_CHECK(pCur);
     pCur->eState = CURSOR_INVALID;
     *pRes = -1;                             /* nothing at or after intKey */
     return SQLITE_OK;
@@ -7992,6 +8064,7 @@ static int btreeTableMovetoForScan(
   UNUSED_PARAMETER(bForward);
 # endif
   (void)sqlite3BfBtreePrepareForScan(pCur);
+  BF_FLUSH_CHECK(pCur);
   /* Range seeks position for iteration, so keep them on the full descent (a
   ** leaf-less BF serve would just materialise on the first Next).  Point seeks
   ** (OP_SeekRowid/OP_NotExists) go through plain TableMoveto and stay eligible. */
@@ -8476,6 +8549,7 @@ BF_RS_BODY(sqlite3BtreeNext, btreeNextBody)(BtCursor *pCur, int flags){
     /* A REVERSE merge cursor stepped forwards: bail to the plain walk (the
     ** mirror of the same case in sqlite3BtreePrevious). */
     sqlite3BfBtreeMergeBail(pCur);
+    BF_FLUSH_CHECK(pCur);
   }
   if( pCur->bfMerge && pCur->eState==CURSOR_VALID ){
     int rc;
@@ -8612,6 +8686,7 @@ BF_RS_BODY(sqlite3BtreePrevious, btreePreviousBody)(BtCursor *pCur, int flags){
   if( pCur->bfMerge && pCur->eState==CURSOR_VALID ){
     if( !pCur->bfMergeRev ){
       sqlite3BfBtreeMergeBail(pCur);
+      BF_FLUSH_CHECK(pCur);
     }else{
       int rc;
       pCur->info.nSize = 0;
@@ -11608,7 +11683,29 @@ static int btreeOverwriteCell(BtCursor *pCur, const BtreePayload *pX){
 ** key values and pX->aMem can be used instead of pX->pKey to avoid having
 ** to decode the key.
 */
+#ifndef SQLITE_OMIT_BF_CACHE
+/*
+** BF: a BF flush on this write's path may have failed part-way through
+** writing base pages (bfFlushFail, bf_btree.c).  Some paths cannot report it
+** where it happens -- a refused relief falls back to buffering, which then
+** succeeds -- so report it here: the statement must fail and be rolled back
+** whatever the write itself did.
+*/
+static int btreeInsertBody(BtCursor*, const BtreePayload*, int, int);
 int sqlite3BtreeInsert(
+  BtCursor *pCur,
+  const BtreePayload *pX,
+  int flags,
+  int seekResult
+){
+  int rc = btreeInsertBody(pCur, pX, flags, seekResult);
+  if( rc==SQLITE_OK ) rc = sqlite3BfBtreeFlushRc(pCur->pBtree);
+  return rc;
+}
+static int btreeInsertBody(
+#else
+int sqlite3BtreeInsert(
+#endif
   BtCursor *pCur,                /* Insert data into the table of this cursor */
   const BtreePayload *pX,        /* Content of the row to be inserted */
   int flags,                     /* True if this is likely an append */
@@ -11677,7 +11774,12 @@ int sqlite3BtreeInsert(
     assert( pX->pKey==0 );
     /* If this is an insert into a table b-tree, invalidate any incrblob
     ** cursors open on the row being replaced */
-    if( p->hasIncrblobCur ){
+    if( p->hasIncrblobCur
+#ifndef SQLITE_OMIT_BF_CACHE
+     /* A BF merge re-inserts a row with the content it already has. */
+     && !sqlite3BfBtreeMerging(p->pBt)
+#endif
+    ){
       invalidateIncrblobCursors(p, pCur->pgnoRoot, pX->nKey, 0);
     }
 
@@ -12365,7 +12467,17 @@ int sqlite3BtreeTransferRow(BtCursor *pDest, BtCursor *pSrc, i64 iKey){
 ** The BTREE_AUXDELETE bit is a hint that is not used by this implementation,
 ** but which might be used by alternative storage engines.
 */
+#ifndef SQLITE_OMIT_BF_CACHE
+static int btreeDeleteBody(BtCursor*, u8);
 int sqlite3BtreeDelete(BtCursor *pCur, u8 flags){
+  int rc = btreeDeleteBody(pCur, flags);     /* see sqlite3BtreeInsert */
+  if( rc==SQLITE_OK ) rc = sqlite3BfBtreeFlushRc(pCur->pBtree);
+  return rc;
+}
+static int btreeDeleteBody(BtCursor *pCur, u8 flags){
+#else
+int sqlite3BtreeDelete(BtCursor *pCur, u8 flags){
+#endif
   Btree *p = pCur->pBtree;
   BtShared *pBt = p->pBt;             
   int rc;                    /* Return code */
@@ -12435,13 +12547,34 @@ int sqlite3BtreeDelete(BtCursor *pCur, u8 flags){
     int bfrc;
     getCellInfo(pCur);
     rid = pCur->info.nKey;
+    /* A buffered delete is still a delete: it owes the table's other cursors
+    ** what the base path below does before it touches a page (2026-10-25,
+    ** SQLite's own suite).  Save their positions -- which is also where a
+    ** PINNED cursor refuses (SQLITE_CONSTRAINT_PINNED: the row an UPDATE is
+    ** modifying, which a REPLACE-fired trigger tried to delete; conflict3
+    ** 13.1.1 deleted it instead) -- and invalidate incremental-blob handles
+    ** open on this row (e_blobopen 11.4: a handle on a deleted row must
+    ** report SQLITE_ABORT). */
+    if( pCur->curFlags & BTCF_Multiple ){
+      rc = saveAllCursors(pBt, pCur->pgnoRoot, pCur);
+      if( rc ) return rc;
+    }
+    if( p->hasIncrblobCur ){
+      invalidateIncrblobCursors(p, pCur->pgnoRoot, rid, 0);
+    }
     bfrc = sqlite3BfBtreeBufferDelete(pCur, &rid, sizeof(rid));
     if( bfrc==SQLITE_OK ){
-      /* No BTREE_SAVEPOSITION here (gated off), so invalidate the cursor like a
-      ** buffered insert; a later read re-seeks and BF reports the row absent. */
-      pCur->eState = CURSOR_INVALID;
+      /* Leave the cursor where stock's delete leaves it without
+      ** BTREE_SAVEPOSITION (gated off here): on the root, VALID (the end of
+      ** this function).  It was left INVALID, which is not a state stock's
+      ** delete ever produces, and saveAllCursors skips invalid cursors -- so a
+      ** PINNED cursor that had just deleted (an UPDATE OR REPLACE removing the
+      ** conflicting row) no longer refused the next mutation of its table: a
+      ** REPLACE-fired trigger deleted the very row the UPDATE was modifying
+      ** (SQLite's conflict3 13.1.1, 2026-10-25). */
       pCur->curFlags &= ~(BTCF_ValidNKey|BTCF_ValidOvfl);
-      return SQLITE_OK;
+      rc = moveToRoot(pCur);
+      return rc==SQLITE_EMPTY ? SQLITE_OK : rc;
     }
     if( bfrc==SQLITE_NOMEM ) return SQLITE_NOMEM;
     /* Merge-on-full, as for inserts and updates (2026-10-17): merge just this
@@ -12457,9 +12590,9 @@ int sqlite3BtreeDelete(BtCursor *pCur, u8 flags){
       if( !pCur->bfOnMini ){
         bfrc = sqlite3BfBtreeBufferDelete(pCur, &rid, sizeof(rid));
         if( bfrc==SQLITE_OK ){
-          pCur->eState = CURSOR_INVALID;
           pCur->curFlags &= ~(BTCF_ValidNKey|BTCF_ValidOvfl);
-          return SQLITE_OK;
+          rc = moveToRoot(pCur);              /* as above: stock's end state */
+          return rc==SQLITE_EMPTY ? SQLITE_OK : rc;
         }
         if( bfrc==SQLITE_NOMEM ) return SQLITE_NOMEM;
       }
@@ -12916,7 +13049,11 @@ int sqlite3BtreeClearTable(Btree *p, int iTable, i64 *pnChange){
   /* Clearing/dropping a table frees its leaves page-by-page; materialise any
   ** buffered rows first so the freePage2 hook only sees clean mini-pages and no
   ** dirty record is orphaned on a freed pgno. */
-  sqlite3BfBtreeFlushAllDirty(p);
+  rc = sqlite3BfBtreeFlushAllDirty(p);
+  if( rc!=SQLITE_OK ){
+    sqlite3BtreeLeave(p);
+    return rc;
+  }
 #endif
 
   rc = saveAllCursors(pBt, (Pgno)iTable, 0);
@@ -13185,6 +13322,7 @@ BF_RS_BODY(sqlite3BtreeCount, btreeCountBody)(sqlite3 *db, BtCursor *pCur, i64 *
   ** the page-level cell counts include all rows.  The cursor is still
   ** CURSOR_INVALID here; saveAllCursors is a no-op (iPage == -1). */
   (void)sqlite3BfBtreePrepareForScan(pCur);
+  BF_FLUSH_CHECK(pCur);
 #endif
 
   rc = moveToRoot(pCur);
@@ -13820,6 +13958,46 @@ end_of_check:
 ** the unverified btrees.  Except, if aRoot[1] is 1, then the freelist
 ** checks are still performed.
 */
+#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
+/*
+** The page walk counts a table's base cells, but a rowid table's content also
+** includes its buffered records: inserts not yet in a base page, and
+** tombstones over base rows.  Indexes are written through, so the walk's
+** count disagreed with every index's and the check reported "wrong # of
+** entries in index" whenever rows were buffered (tkt2409-4.3, 2026-10-25: any integrity_check inside a
+** transaction that inserted into an indexed table).  Count such a table
+** through the merged scan instead -- the count(*) path, which reads only and
+** so leaves the page-reference bookkeeping of this check undisturbed.  When
+** the merge is not available the walk's count stands, as before.
+*/
+static int btreeBfIntegrityCount(Btree *p, Pgno iRoot, i64 *pnRow){
+  BtShared *pBt = p->pBt;
+  MemPage *pPage = 0;
+  BtCursor *pCur;
+  int rc;
+  u8 flags;
+  i64 n = 0;
+  if( btreeGetBfCache(pBt)==0 ) return SQLITE_OK;
+  if( btreeGetPage(pBt, iRoot, &pPage, PAGER_GET_READONLY) ) return SQLITE_OK;
+  flags = pPage->aData[pPage->hdrOffset] & ~PTF_LEAF;
+  releasePage(pPage);
+  if( flags!=(PTF_INTKEY|PTF_LEAFDATA) ) return SQLITE_OK;   /* not a table */
+  if( sqlite3BtreeLockTable(p, (int)iRoot, 0)!=SQLITE_OK ) return SQLITE_OK;
+  pCur = (BtCursor*)sqlite3MallocZero(sqlite3BtreeCursorSize());
+  if( pCur==0 ) return SQLITE_NOMEM_BKPT;
+  rc = sqlite3BtreeCursor(p, iRoot, 0, 0, pCur);
+  if( rc==SQLITE_OK ){
+    if( sqlite3BfBtreeCanMergeScan(pCur) ){
+      rc = sqlite3BtreeCount(p->db, pCur, &n);
+      if( rc==SQLITE_OK ) *pnRow = n;
+    }
+    sqlite3BtreeCloseCursor(pCur);
+  }
+  sqlite3_free(pCur);
+  return rc==SQLITE_NOMEM ? rc : SQLITE_OK;
+}
+#endif
+
 int sqlite3BtreeIntegrityCheck(
   sqlite3 *db,  /* Database connection that is running the check */
   Btree *p,     /* The btree to be checked */
@@ -13960,6 +14138,12 @@ int sqlite3BtreeIntegrityCheck(
 #endif
       sCheck.v0 = aRoot[i];
       checkTreePage(&sCheck, aRoot[i], &notUsed, LARGEST_INT64);
+#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
+      if( sCheck.rc==SQLITE_OK ){
+        int rcBf = btreeBfIntegrityCount(p, aRoot[i], &sCheck.nRow);
+        if( rcBf!=SQLITE_OK ) checkOom(&sCheck);
+      }
+#endif
     }
     sqlite3MemSetArrayInt64(aCnt, i, sCheck.nRow);
   }
@@ -15070,6 +15254,24 @@ int sqlite3BtreePutData(BtCursor *pCsr, u32 offset, u32 amt, void *z){
   if( (pCsr->curFlags & BTCF_WriteFlag)==0 ){
     return SQLITE_READONLY;
   }
+#ifndef SQLITE_OMIT_BF_CACHE
+  /* accessPayload patches the base cell in place, so the row must have one:
+  ** merge the table's buffered rows (the row may exist only as a buffered
+  ** record), re-seek onto the physical cell, and drop the record cache's copy
+  ** of the row, which the write makes stale. */
+  rc = sqlite3BfBtreeBlobWriteBegin(pCsr);
+  if( rc==SQLITE_OK ) rc = restoreCursorPosition(pCsr);
+  if( rc!=SQLITE_OK ) return rc;
+  if( pCsr->eState!=CURSOR_VALID ) return SQLITE_ABORT;
+  if( pCsr->curFlags & BTCF_BfLeaf ){
+    rc = sqlite3BfBtreeMaterializeLeaf(pCsr);
+    if( rc!=SQLITE_OK ) return rc;
+  }
+# if defined(SQLITE_BF_INSERT_BUFFERING)
+  if( pCsr->bfOnMini ) return SQLITE_CORRUPT_BKPT;   /* merged above */
+# endif
+  sqlite3BfBtreeForgetRow(pCsr);
+#endif
   assert( (pCsr->pBt->btsFlags & BTS_READ_ONLY)==0
               && pCsr->pBt->inTransaction==TRANS_WRITE );
   assert( hasSharedCacheTableLock(pCsr->pBtree, pCsr->pgnoRoot, 0, 2) );

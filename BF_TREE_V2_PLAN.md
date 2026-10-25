@@ -4038,3 +4038,73 @@ These are bbtree lessons 2 and 3.
      design docs.
 - e_walckpt: hang gone; 3.2.3 passes.  Remaining: byte/write counts (3.2.1, 3.2.2, 6.2,
   6.4) and limit 1.  `gate --full --jobs 4` 63/63.
+
+### 2026-10-25 (cont.) — Claude Opus 5.5 — SQLite suite, round 3: swallowed merge errors, blob I/O, integrity_check, a stale-read after a failed read begin
+
+All fixes from first principles; per-script notes in `test/bf/SQLITE_SUITE.md` "Round 3".
+- **Swallowed merge errors (data loss under NOMEM/IOERR, journal mode).**
+  `bfApplyOneRecord` counted a failed `sqlite3BtreeInsert`/`Delete` and carried on.  Every
+  caller up to COMMIT ignored the error, so a COMMIT could succeed without rows that never
+  reached a page.  It also kept writing to a tree SQLite treats as possibly inconsistent.
+  - The first failure now stops the merge and is sticky (`rcFlush`, like the pager's
+    `errCode`).
+  - Insert/Delete wrappers, `BF_FLUSH_CHECK` on the merging read paths, savepoint open,
+    VACUUM, DROP and COMMIT all return it.
+  - It is cleared only by a rollback that restores the pages: a full rollback, or a
+    savepoint rollback below `iFlushSp`.
+  - Incremental rollback is refused while it is set.
+- **Benign mallocs.**  Clean caching, full-page copies, the touch list and the dirty/unlog
+  lists each have a correct fallback.  They are now marked benign, as pcache1's are.
+  triggerA: 20 -> 0 errors.
+- **Blob I/O on buffered rows.**  `sqlite3_blob_read` of a committed but unmerged row
+  returned EMPTY data in WAL mode, with no error.  Now:
+  - reads are served from the record cache;
+  - writes merge, re-seek to the base cell and drop the stale cached copy;
+  - merges no longer invalidate open blob handles.
+- **integrity_check** counts rowid tables with buffered rows through the merged scan.  It
+  used to report "wrong # of entries in index" for any check taken while rows were
+  buffered (tkt2409).
+- **Stale read after a failed read begin (tkt-313723c356).**  A BeginRead that failed after
+  loading the new header consumed `changed`.  The record index then never caught up, and
+  the next rebuild replayed old row versions.  `sqlite3WalBfBehind` now drives the
+  catch-up.
+- **sqlite3_db_cacheflush** merges buffered records first.
+- **Replay error code.**  A failed descent in the replay's leaf lookup was
+  counted as a dropped record and reported as SQLITE_FULL.  It now propagates
+  CORRUPT/IOERR (corruptL-17.2).
+- **Mutex leak** on a failed `bfCacheCreate` fixed (found with an
+  `SQLITE_MEMDEBUG` testfixture).
+- **Classified as not bugs**, each with a reason in SQLITE_SUITE.md:
+  - hot-journal copies (sharedA, malloc-14, exclusive-6.2/6.3);
+  - ring pre-allocation (incrblob2-7.x);
+  - page layout (pragma-22);
+  - format version 3 (corruptA-2.1);
+  - cacheflush-1.3.2 (a merge unpins cursors);
+  - walcrash-5/6 (BF's checkpoint makes one extra WAL sync, so the fixed crash
+    point shifts by one commit).
+- `gate --full --jobs 4`: 63/63, with every change in.
+
+### 2026-10-25 (cont.) — Claude Opus 5.5 — scope narrowed to 1 writer + N readers (WAL); two reader wrong-answer bugs fixed
+
+- **Owner, 2026-10-25:** "we shouldn't worry about concurrent code, at most single writer
+  multiple readers and in wal mode."
+  - BEGIN CONCURRENT sweeps (`mt:*`, `mwriter`) now run only with `gate.py --concurrent`.
+    The last `mt:release` failure (seed 4, 16 threads, small ring) is left undiagnosed.
+  - `mconn_oracle` (1 writer, N readers, WAL, each connection with its own cache) was NOT
+    in the gate.  It is now: `mconn:release` (12 seeds full / 3 quick) and `mconn:debug`.
+- **Both bugs failed on HEAD `6828826d3` too; stock passes both.**
+  1. **Seed 6: duplicate rows in a reader's range scan.**
+     - A balance moved keys off a leaf without writing it: a freed page is not rewritten.
+       The reader's incremental advance drops only the leaves the commit wrote, so the
+       freed leaf kept its dirty records.  The merge scan returned them beside the merged
+       base rows.
+     - Fix: `bfDropReplay` also drops any dirty mini-page whose first or last key its leaf
+       no longer owns (`bfOwnCheckCallback`; ownership is a contiguous range).
+     - Counter: `replay_owner_moved`.
+  2. **Seed 18: a deleted-and-merged row counted by a reader that crossed a log restart.**
+     - `bfRegionCrossGen` applies the region's KILLs to the record index BEFORE the
+       drop-and-replay names the keys in those ranges.  So the ranges named nothing, and
+       the reader's cached INSERT record survived.
+     - Fix: the same pass drops any leaf holding a dirty record inside one of the ranges.
+- Soak: `mconn_sweep` seeds 1-60, 480 runs, 0 failed.  `SQLITE_BF_AUDIT` clean on seeds 1-8
+  (small ring, autocheckpoint 20).

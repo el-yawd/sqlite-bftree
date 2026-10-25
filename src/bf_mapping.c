@@ -224,8 +224,10 @@ void sqlite3BfDirtyListAdd(BfCache *pCache, u32 pgno){
   if( pCache->bDirtyListOverflow ) return;
   if( pCache->nDirtyPg >= pCache->nDirtyPgAlloc ){
     int nNew = pCache->nDirtyPgAlloc ? pCache->nDirtyPgAlloc*2 : 64;
-    u32 *aNew = (u32*)sqlite3_realloc(pCache->aDirtyPg,
-                                      nNew*(int)sizeof(u32));
+    u32 *aNew;
+    sqlite3BeginBenignMalloc();   /* failure has a fallback: see above */
+    aNew = (u32*)sqlite3_realloc(pCache->aDirtyPg, nNew*(int)sizeof(u32));
+    sqlite3EndBenignMalloc();
     if( aNew==0 ){
       pCache->bDirtyListOverflow = 1;   /* callers revert to the full walk */
       return;
@@ -251,8 +253,10 @@ void sqlite3BfUnlogListAdd(BfCache *pCache, u32 pgno){
   if( pCache->bUnlogOverflow ) return;
   if( pCache->nUnlogPg >= pCache->nUnlogPgAlloc ){
     int nNew = pCache->nUnlogPgAlloc ? pCache->nUnlogPgAlloc*2 : 64;
-    u32 *aNew = (u32*)sqlite3_realloc(pCache->aUnlogPg,
-                                      nNew*(int)sizeof(u32));
+    u32 *aNew;
+    sqlite3BeginBenignMalloc();   /* failure has a fallback: see above */
+    aNew = (u32*)sqlite3_realloc(pCache->aUnlogPg, nNew*(int)sizeof(u32));
+    sqlite3EndBenignMalloc();
     if( aNew==0 ){
       pCache->bUnlogOverflow = 1;   /* commit reverts to the dirty list */
       return;

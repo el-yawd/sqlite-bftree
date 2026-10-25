@@ -33,6 +33,10 @@ Tasks, per tier (quick = fewer seeds):
               NORMAL (survivors = per-thread prefix) and FULL (acked survive)
   mt          mt_sweep.sh (BEGIN CONCURRENT on real threads, invariant oracle):
               quick = 1 seed, full = 4 seeds, 9 configurations each
+  mconn       mconn_sweep.sh (ONE writer, N readers, WAL: the thesis concurrency
+              model): quick = 3 seeds, full = 12 seeds + SQLITE_DEBUG 2 seeds
+  mt:*, mwriter  BEGIN CONCURRENT -- only with --concurrent (out of thesis
+              scope since 2026-10-25)
   mwriter     mwriter_sweep.sh (BEGIN CONCURRENT, K writers, serialisability model):
               quick = 2 seeds x {plain, checkcommit}; full = 4 seeds x {plain,
               checkcommit, norange} + SQLITE_DEBUG 2 seeds
@@ -61,6 +65,9 @@ def main():
     ap.add_argument("--full", action="store_true")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--keep", action="store_true", help="keep the work dir")
+    ap.add_argument("--concurrent", action="store_true",
+                    help="also run the BEGIN CONCURRENT sweeps (mwriter, mt:*); "
+                         "out of thesis scope since 2026-10-25 (owner)")
     ap.add_argument("--perturb", choices=["none", "most", "all"], default=None,
                     help="run tasks under MALLOC_PERTURB_ (default: most on --full, "
                          "none on quick; 'most' skips the long difftest)")
@@ -183,46 +190,59 @@ def main():
         f" && {work}/crossgen {work}/crossgen.db")
     add("repro:recover_heap", ccdrv("recover_heap", "recover_heap_repro.c", "-O1") +
         f" && {work}/recover_heap {work}/recover_heap.db")
-    # mwriter: each task builds its own driver, then runs one shard of the sweep.
-    mw = ccdrv("mw_bf", "mwriter_oracle.c", "-O1 -g")
+    # mconn: the concurrency the thesis claims (owner, 2026-10-25): ONE writer,
+    # N readers, WAL mode, each connection with its own cache.  Built like the
+    # benchmarked build (OMIT_CONCURRENT).  Deterministic: a failure replays.
+    mc = ccdrv("mconn_bf", "mconn_oracle.c", "-O1 -g -DSQLITE_OMIT_CONCURRENT")
     if full:
-        add("mwriter:release", f"{mw} && SEEDS=1 SEEDE=4 MODES='plain checkcommit norange' "
-                               f"bash {BENCH}/mwriter_sweep.sh {work}/mw_bf")
-        add("mwriter:debug", ccdrv("mw_bf_dbg", "mwriter_oracle.c", "-O0 -g -DSQLITE_DEBUG") +
-            f" && SEEDS=5 SEEDE=6 MODES='plain checkcommit' NOPS=12000 "
-            f"bash {BENCH}/mwriter_sweep.sh {work}/mw_bf_dbg")
+        add("mconn:release", f"{mc} && SEEDS=1 SEEDE=12 bash {BENCH}/mconn_sweep.sh {work}/mconn_bf")
+        add("mconn:debug", ccdrv("mconn_dbg", "mconn_oracle.c",
+                                 "-O0 -g -DSQLITE_DEBUG -DSQLITE_OMIT_CONCURRENT") +
+            f" && SEEDS=1 SEEDE=2 NOPS=8000 bash {BENCH}/mconn_sweep.sh {work}/mconn_dbg")
     else:
-        add("mwriter:release", f"{mw} && SEEDS=1 SEEDE=2 MODES='plain checkcommit' "
-                               f"bash {BENCH}/mwriter_sweep.sh {work}/mw_bf")
-    # MT_SMALL=1 everywhere: no page-sized values, which trip an UPSTREAM
-    # begin-concurrent free-list bug under load (plan 2026-10-17).
-    # mt: REAL threads (bench/mt_oracle.c), the only check that runs commits,
-    # checkpoints and catch-ups at the same time.  Timing-dependent: a race
-    # shows in a few percent of runs, so it is a net, not a proof.
-    mt = ccdrv("mt_bf", "mt_oracle.c", "-O1 -g")
-    if full:
-        add("mt:release", f"{mt} && MT_SMALL=1 SEEDS=1 SEEDE=4 bash {BENCH}/mt_sweep.sh {work}/mt_bf")
-    else:
-        add("mt:release", f"{mt} && MT_SMALL=1 SEEDS=1 SEEDE=1 bash {BENCH}/mt_sweep.sh {work}/mt_bf")
-    # mt crash mode: SIGKILL the threaded workload, recover IN the long-lived
-    # parent (a used heap: recover_heap_repro's bug), check atomicity and that
-    # every acknowledged commit survived.  Its own driver build: the sweep task
-    # above may still be running from the same binary path.
-    mtc = ccdrv("mt_crash", "mt_oracle.c", "-O1 -g")
-    mtp = ccdrv("mt_power", "mt_oracle.c", "-O1 -g")   # its own binary: tasks overlap
-    nk = 4 if full else 1
-    add("mt:crash", f"{mtc} && for s in $(seq 1 {nk}); do "
-                    f"MT_SMALL=1 MT_KILL_MS=300 MT_ITERS=10 {work}/mt_crash {work}/mtc$s.db $s 4 1000000 "
-                    f"|| exit 1; done")
-    # Power cuts (same driver, MT_POWER): unsynced writes reverted -- all, or
-    # torn at sectors.  FULL: every acknowledged commit survives; NORMAL: the
-    # survivors are a per-thread prefix.  Atomicity and the invariant always.
-    add("mt:power", f"{mtp} && for s in $(seq 1 {nk}); do for m in all torn; do "
-                    f"MT_SMALL=1 MT_POWER=$m MT_KILL_MS=300 MT_ITERS=6 {work}/mt_power "
-                    f"{work}/mtp$s$m.db $s 4 1000000 || exit 1; "
-                    f"MT_SMALL=1 MT_FULL=1 MT_POWER=$m MT_KILL_MS=300 MT_ITERS=6 {work}/mt_power "
-                    f"{work}/mtpf$s$m.db $s 4 1000000 'PRAGMA synchronous=FULL;' || exit 1; "
-                    f"done; done")
+        add("mconn:release", f"{mc} && SEEDS=1 SEEDE=3 bash {BENCH}/mconn_sweep.sh {work}/mconn_bf")
+    # ---- BEGIN CONCURRENT (multi-writer): only with --concurrent ----
+    if a.concurrent:
+        # mwriter: each task builds its own driver, then runs one shard of the sweep.
+        mw = ccdrv("mw_bf", "mwriter_oracle.c", "-O1 -g")
+        if full:
+            add("mwriter:release", f"{mw} && SEEDS=1 SEEDE=4 MODES='plain checkcommit norange' "
+                                   f"bash {BENCH}/mwriter_sweep.sh {work}/mw_bf")
+            add("mwriter:debug", ccdrv("mw_bf_dbg", "mwriter_oracle.c", "-O0 -g -DSQLITE_DEBUG") +
+                f" && SEEDS=5 SEEDE=6 MODES='plain checkcommit' NOPS=12000 "
+                f"bash {BENCH}/mwriter_sweep.sh {work}/mw_bf_dbg")
+        else:
+            add("mwriter:release", f"{mw} && SEEDS=1 SEEDE=2 MODES='plain checkcommit' "
+                                   f"bash {BENCH}/mwriter_sweep.sh {work}/mw_bf")
+        # MT_SMALL=1 everywhere: no page-sized values, which trip an UPSTREAM
+        # begin-concurrent free-list bug under load (plan 2026-10-17).
+        # mt: REAL threads (bench/mt_oracle.c), the only check that runs commits,
+        # checkpoints and catch-ups at the same time.  Timing-dependent: a race
+        # shows in a few percent of runs, so it is a net, not a proof.
+        mt = ccdrv("mt_bf", "mt_oracle.c", "-O1 -g")
+        if full:
+            add("mt:release", f"{mt} && MT_SMALL=1 SEEDS=1 SEEDE=4 bash {BENCH}/mt_sweep.sh {work}/mt_bf")
+        else:
+            add("mt:release", f"{mt} && MT_SMALL=1 SEEDS=1 SEEDE=1 bash {BENCH}/mt_sweep.sh {work}/mt_bf")
+        # mt crash mode: SIGKILL the threaded workload, recover IN the long-lived
+        # parent (a used heap: recover_heap_repro's bug), check atomicity and that
+        # every acknowledged commit survived.  Its own driver build: the sweep task
+        # above may still be running from the same binary path.
+        mtc = ccdrv("mt_crash", "mt_oracle.c", "-O1 -g")
+        mtp = ccdrv("mt_power", "mt_oracle.c", "-O1 -g")   # its own binary: tasks overlap
+        nk = 4 if full else 1
+        add("mt:crash", f"{mtc} && for s in $(seq 1 {nk}); do "
+                        f"MT_SMALL=1 MT_KILL_MS=300 MT_ITERS=10 {work}/mt_crash {work}/mtc$s.db $s 4 1000000 "
+                        f"|| exit 1; done")
+        # Power cuts (same driver, MT_POWER): unsynced writes reverted -- all, or
+        # torn at sectors.  FULL: every acknowledged commit survives; NORMAL: the
+        # survivors are a per-thread prefix.  Atomicity and the invariant always.
+        add("mt:power", f"{mtp} && for s in $(seq 1 {nk}); do for m in all torn; do "
+                        f"MT_SMALL=1 MT_POWER=$m MT_KILL_MS=300 MT_ITERS=6 {work}/mt_power "
+                        f"{work}/mtp$s$m.db $s 4 1000000 || exit 1; "
+                        f"MT_SMALL=1 MT_FULL=1 MT_POWER=$m MT_KILL_MS=300 MT_ITERS=6 {work}/mt_power "
+                        f"{work}/mtpf$s$m.db $s 4 1000000 'PRAGMA synchronous=FULL;' || exit 1; "
+                        f"done; done")
 
     print(f"gate: {'FULL' if full else 'quick'} tier, {len(tasks)} tasks, "
           f"{a.jobs} workers, snapshot in {work}", flush=True)

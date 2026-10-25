@@ -38,7 +38,9 @@ typedef struct BfFlushRec BfFlushRec;   /* C3: a merged leaf and its key range *
 struct BfFlushRec { u32 leaf, root; u8 lo[8], hi[8]; };
 /* C3 (2026-10-18): replay placement -- where key pKey (8-byte encoded rowid) of
 ** table root lives now, 0 if unknown -- and a (table, key) reference. */
-typedef u32 (*BfLeafFn)(void*, u32 root, const u8 *pKey);
+/* The leaf holding key pKey of table `root`, or 0.  *pRc is set when 0 comes
+** from a failed descent (CORRUPT, IOERR, NOMEM), and left alone otherwise. */
+typedef u32 (*BfLeafFn)(void*, u32 root, const u8 *pKey, int *pRc);
 #ifndef BF_KEYREF_DEFINED
 #define BF_KEYREF_DEFINED
 typedef struct BfKeyRef BfKeyRef;
@@ -710,6 +712,9 @@ struct BfCache {
   int nFlushed;
   int nFlushedAlloc;
   u8 bFlushedOom;
+  u64 nOwnMoved;            /* incremental replay: untouched leaves that lost keys */
+  int rcFlush;              /* sticky error of a failed flush (bfFlushFail) */
+  int iFlushSp;             /* pager savepoint depth when it failed */
   u8 bConcSnap;             /* C3: a BEGIN CONCURRENT commit: iConcSnap valid */
   u32 iConcSnap;            /* ... its snapshot frame (MERGED's snap) */
 
@@ -1053,6 +1058,11 @@ SQLITE_PRIVATE int sqlite3BfBtreeDebugHasDirtyMiniPage(BtShared *pBt, Pgno pgno)
 #endif
 /* Flush all dirty mini-pages for a B-tree to base pages (called at commit). */
 SQLITE_PRIVATE int sqlite3BfBtreeFlushAllDirty(Btree *p);
+SQLITE_PRIVATE int sqlite3BfBtreeFlushRc(Btree *p);
+SQLITE_PRIVATE int sqlite3BfBtreeBlobWriteBegin(BtCursor *pCur);
+SQLITE_PRIVATE void sqlite3BfBtreeForgetRow(BtCursor *pCur);
+SQLITE_PRIVATE int sqlite3BfBtreeMerging(BtShared *pBt);
+SQLITE_PRIVATE void sqlite3BfBtreeFlushUndone(Btree *p, int iSavepoint);
 #if defined(SQLITE_BF_INSERT_BUFFERING)
 /* Phase 2 (WAL): gather dirty-but-unlogged records into WAL record-batch frames
 ** and stage them for the pending commit, WITHOUT writing base pages (WAL mode
@@ -1115,7 +1125,7 @@ SQLITE_PRIVATE int sqlite3BfCacheLeafFits(BfCache*, u32 pgno, const BfFitOp *aEx
 #define BFREG_HDR1        36
 #define BFREG_HDRN        4
 
-SQLITE_PRIVATE u32 sqlite3BfLeafForKey(void *pBtShared, u32 root, const u8 *pKey);
+SQLITE_PRIVATE u32 sqlite3BfLeafForKey(void *pBtShared, u32 root, const u8 *pKey, int *pRc);
 #ifdef SQLITE_BF_AUDIT
 struct Btree;
 void sqlite3BfAudit(struct Btree*, const char *zWhen);   /* bf_btree.c, debug only */
@@ -1124,7 +1134,7 @@ SQLITE_PRIVATE int sqlite3BfBtreeLogCkpt(Btree*, u32 iSegMx);
 SQLITE_PRIVATE int bfDropReplayPublic(BfCache*, Btree*, const u32*, int,
                        const BfKeyRef*, int, const BfKeyRange*, int);
 SQLITE_PRIVATE int sqlite3BfBtreeGroupPending(Btree*);
-SQLITE_PRIVATE u32 sqlite3BfLeafForKeyCached(void *pBtShared, u32 root, const u8 *pKey);
+SQLITE_PRIVATE u32 sqlite3BfLeafForKeyCached(void *pBtShared, u32 root, const u8 *pKey, int *pRc);
 SQLITE_PRIVATE int sqlite3BfCacheReplayKeys(BfCache*, BfWalIndex*, u32 mxFrame,
     const BfKeyRef *aKey, int nKey, BfLeafFn xLeaf, void *pLeafArg);
 SQLITE_PRIVATE int sqlite3BfBtreeSnapshotAdvance(Btree *p);

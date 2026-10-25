@@ -146,6 +146,7 @@ u32 sqlite3WalBfHeadFrame(Wal *pWal);
 struct BfKeyRef; struct BfKeyRange;
 void sqlite3WalBfTouchedKeys(Wal*, struct BfKeyRef**, int*, struct BfKeyRange**, int*);
 int sqlite3WalBfCatchUp(Wal *pWal);
+int sqlite3WalBfBehind(Wal *pWal);
 void sqlite3WalBfSnapshot(Wal *pWal, u32 *aOut);
 int sqlite3WalBfTouched(Wal *pWal, const u32 *aOld, u32 **paPg, int *pnPg);
 void sqlite3WalBfTouchReset(Wal *pWal);

@@ -947,6 +947,10 @@ int sqlite3_db_cacheflush(sqlite3 *db){
     Btree *pBt = db->aDb[i].pBt;
     if( pBt && sqlite3BtreeTxnState(pBt)==SQLITE_TXN_WRITE ){
       Pager *pPager = sqlite3BtreePager(pBt);
+#ifndef SQLITE_OMIT_BF_CACHE
+      rc = sqlite3BtreeBfCacheFlush(pBt);
+      if( rc==SQLITE_OK )
+#endif
       rc = sqlite3PagerFlush(pPager);
       if( rc==SQLITE_BUSY ){
         bSeenBusy = 1;

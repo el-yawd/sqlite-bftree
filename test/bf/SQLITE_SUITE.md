@@ -90,6 +90,104 @@ Now:
 - a PASSIVE checkpoint skipped for a writer reports the log's real counts, not
   -1/-1.
 
+### Round 3, 2026-10-25
+
+**Failed merges were swallowed (triggerA, malloc).**  A merge of buffered
+records into base pages (`bfFlushOneMiniPage`) whose `sqlite3BtreeInsert`
+failed (NOMEM in a balance, IOERR journalling a page) counted the failure and
+went on.  Every caller up to COMMIT ignored it.  So in journal mode the
+transaction committed without the rows that failed to merge: they survived
+only in the cache, and were gone after the process exited.  It also kept
+writing to a tree that SQLite considers possibly inconsistent after a failed
+write.
+
+Now the first failure stops the merge and becomes sticky, like the pager's
+`errCode` (`bfFlushFail`):
+- no further merge runs;
+- `sqlite3BtreeInsert` and `sqlite3BtreeDelete` (via wrappers), the read
+  paths that merge (`BF_FLUSH_CHECK`), savepoint open, VACUUM, DROP and COMMIT
+  all return it, so the statement fails and the VDBE rolls back.
+
+The error clears only when a rollback undoes the half-written pages:
+- a full rollback;
+- a savepoint rollback to a level opened before the failure (`iFlushSp`).
+
+Incremental rollback is refused while the error is set.
+
+**Benign allocations.**  Allocations whose failure has a correct fallback are
+now bracketed with `sqlite3BeginBenignMalloc`, SQLite's own convention (cf.
+pcache1):
+- clean record caching (`BFOP_CACHE` / `BFOP_PHANTOM`) and full-page copies;
+- the incremental-rollback touch list (falls back to the full rebuild);
+- the dirty and unlogged page lists (fall back to a full map walk).
+
+**Blob I/O on buffered rows (incrblob2-5.6).**  `sqlite3BtreePayloadChecked`,
+the `sqlite3_blob_read` path, read the physical cell even when the row existed
+only as a buffered record.  So in WAL mode, a blob read of any committed but
+unmerged row returned **empty data with no error**.  Now:
+- blob reads are served from the record cache, as `sqlite3BtreePayload`
+  already was;
+- blob writes merge the table, re-seek onto the base cell, and drop the
+  cache's now-stale copy;
+- a merge no longer invalidates open blob handles on the rows it
+  re-inserts: their content is unchanged, and stock would not invalidate them.
+
+**integrity_check under buffering (tkt2409).**  The page walk counted a rowid
+table's base cells only, while indexes are written through.  So any
+`PRAGMA integrity_check` taken while rows were buffered reported "wrong # of
+entries in index", although the data was right.  Rowid tables with buffered
+rows are now counted through the merged scan, the `count(*)` path, which
+reads only.
+
+**Record index left behind by a failed read begin (tkt-313723c356).**  A
+`BeginRead` that fails after loading the new WAL header (a failed xShmLock)
+consumes the "changed" signal.  The record-index catch-up ran only on that
+signal.  So the next begin saw "no change", the cache was rebuilt from an
+index describing the older log, and it replayed old row versions: a stale
+read.  The catch-up now runs whenever the index is behind the snapshot
+(`sqlite3WalBfBehind`).
+
+**sqlite3_db_cacheflush (cacheflush).**  It wrote dirty pages but not the
+transaction's buffered records, so nothing an INSERT had buffered reached the
+file.  It now merges them first.  Remaining difference, cacheflush-1.3.2:
+- stock does not write a page an open SELECT has pinned;
+- BF's merge saves and re-seeks open cursors, as every BF merge does, which
+  releases the pin, so that page is written too.
+
+**Replay errors reported as SQLITE_FULL (corruptL-17.2, a regression this
+round exposed).**  The replay's leaf lookup (`bfLeafForKey`) returned 0 both
+for "no leaf" and for a failed descent.  So a corrupt or unreadable page
+counted as a dropped record, which the rebuild reports as "database or disk is
+full".  The lookup now returns the descent's error (`BfLeafFn` takes `pRc`),
+and the replay stops with it.  The case was hidden before round 3, because the
+checkpoint swallowed the merge error and stock's backfill reported the
+corruption instead.
+
+**Leak: `bfCacheCreate`'s mutex** was not freed when the hash-table
+allocation failed (triggerA-3: 6 x 40 bytes).  Found with an
+`SQLITE_MEMDEBUG` testfixture (`build-test-memdbg`).
+
+**Not bugs: tests that assume the I/O pattern of an unbuffered write.**
+- **Hot-journal copies:** sharedA (hang), malloc-14, exclusive-6.2/6.3.  They
+  copy `*-journal` in the middle of a transaction whose INSERT BF buffered.
+  No page was written, so no journal exists.  6.3's "extra rows" are the
+  original connection's own uncommitted rows: 6.2 failed before reopening.
+- **Ring pre-allocation:** incrblob2-7.x (`memory_highwater < 5 MB`).  The
+  8 MiB ring is allocated at open.  The zeroblob insert itself costs the same
+  as stock (+2.28 MB in both builds).
+- **Page layout:** pragma-22.  The test overwrites byte 15000.  BF's file has
+  the same rows and passes integrity_check, but its cells sit on different
+  pages, so the same byte corrupts different content.  The corruption is
+  still detected, with a different first message.
+- **Sync count:** walcrash-5/6 (not in veryquick).  They crash at the 13th
+  WAL sync and expect 33 or 34 rows.  BF's checkpoint syncs the WAL twice (the
+  region commit, then stock's backfill), where stock syncs it once.  So sync
+  13 falls inside the first post-checkpoint INSERT's commit, and 32 rows (that
+  INSERT lost in the crash) is a legal outcome.  Counted per statement with a
+  testvfs xSync filter.  Stock passes, 0 errors.
+- **Format version:** corruptA-2.1.  It sets the read version to 3 to make the
+  file unreadable; 3 is BF's region format, so BF opens it.
+
 **Stated limits found here, not bugs:**
 - **No checkpoint progress while a writer is active.**  BF's region step needs
   the WRITE lock, so with a writer active a checkpoint persists nothing:

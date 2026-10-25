@@ -6496,6 +6496,13 @@ static int walBfCatchUp(Wal *pWal){
   sqlite3_free(aFrame);
   return rc;
 }
+/* True when the record index does not yet reflect this connection's snapshot
+** (the same test walBfCatchUp itself starts from). */
+int sqlite3WalBfBehind(Wal *pWal){
+  if( pWal==0 ) return 0;
+  return pWal->iBfIngested!=pWal->hdr.mxFrame
+      || memcmp(pWal->aBfSalt, pWal->hdr.aSalt, sizeof(pWal->aBfSalt))!=0;
+}
 /* C4a: frame offsets live in the wal-index (shared memory): read inside
 ** SEH_TRY. */
 int sqlite3WalBfCatchUp(Wal *pWal){

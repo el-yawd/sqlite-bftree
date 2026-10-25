@@ -3370,6 +3370,16 @@ static int pagerBeginReadTransaction(Pager *pPager){
     if( rc==SQLITE_OK ) rc = sqlite3WalBfCatchUp(pPager->pWal);
 #endif
   }
+#ifndef SQLITE_OMIT_BF_CACHE
+  else if( sqlite3WalBfBehind(pPager->pWal) ){
+    /* "changed" reports a header change once.  A begin that failed after
+    ** loading the new header (a failed xShmLock: tkt-313723c356) consumed it
+    ** and skipped the catch-up above, so this begin sees no change while the
+    ** record index still describes the older log; the cache rebuilt from it
+    ** replayed old row versions.  Catch up whenever the index is behind. */
+    rc = sqlite3WalBfCatchUp(pPager->pWal);
+  }
+#endif
 
   return rc;
 }
