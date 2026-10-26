@@ -43,6 +43,40 @@ Getting here took three infrastructure fixes:
   - `bf_cache.h`'s `SQLITE_BF_CONCURRENT`;
   - `btree.c`'s `bfOnMini` reset.
 
+## Documented deviations (`test/bf/deviations.tcl`)
+
+Owner, 2026-10-26: once a class of failure is reviewed and explained, the
+tests should check BF's behaviour rather than keep failing.  The mechanism:
+- `test/tester.tcl` loads `test/bf/deviations.tcl` in BF builds only (those
+  with `PRAGMA bf_cache_stats`).  A stock build is unaffected: stock wal5
+  stays 0 errors.
+- Each entry holds BF's EXACT result, stock's expected result and a class.
+  A listed test passes only when BF's result equals the recorded one, and is
+  reported as "Ok (BF deviation, class X)".  Any other result fails, with
+  "BF deviation recorded but the result changed", so a later change in BF's
+  behaviour is still caught.
+- Never covered: crashes, leaks, hangs and `Error:` aborts.  Those have no
+  result to compare, and they keep failing.
+- Generated from a recording run (`BF_DEV_RECORD=file` makes each failing
+  do_test append `{name result expected}`).  Only reviewed classes are
+  included: 415 entries in classes A-H plus L (stated limit) and W
+  (lock-first timing), one script at a time.  superlock is deliberately left
+  out: its file-swap section may hide a real bug.
+- dbstatus's schema-memory figures differ between standalone and testrunner,
+  so they are recorded under testrunner, the official runner.
+
+### What still fails with the deviations in place (2026-10-26)
+
+| script | why | counted as |
+|---|---|---|
+| superlock (10) | file-swap section (round 5); excluded from the deviations | open |
+| walcksum (16) | class B: the fixed-frame helper raises Tcl errors on BF's shorter log | Error: |
+| tkt3457 (5), pager1 (2), io (1), exclusive (1) | class F: copying or renaming a journal BF never created | Error: |
+| exclusive2 (3) | class F: with the file overwritten under an exclusive lock, BF (no resident leaf pages) reads the damage at once; stock notices only at 2.8 | Error: |
+| walprotocol2 (crash at teardown) | class D knock-on: under lock-first the test's lock callback stays armed, then fires during close and the Tcl harness touches a handle being freed (in `delDatabaseRef`, not BF code; an ASan run would settle it) | crash |
+| concurrent9 (1) | out of scope, BEGIN CONCURRENT (SQLITE_PROTOCOL) | open |
+| sharedA | hot-journal wait (hangs; killed by the watchdog) | hang |
+
 ## Progress
 
 | date | change | errors | failing scripts |

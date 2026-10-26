@@ -791,13 +791,31 @@ proc do_test {name cmd expected} {
           set ok [fpnum_compare $result $expected]
         }
       }
+      # BF (test/bf/deviations.tcl): a documented difference from stock
+      # passes only with BF's exact recorded result; any other result fails.
+      if {!$ok && [info exists ::bf_deviation($name)]} {
+        if {[string compare $result [lindex $::bf_deviation($name) 0]]==0} {
+          set ok 2
+        } else {
+          output2 "! $name: BF deviation recorded\
+              (class [lindex $::bf_deviation($name) 2]) but the result changed"
+        }
+      }
       if {!$ok} {
         # if {![info exists ::testprefix] || $::testprefix eq ""} {
         #   error "no test prefix"
         # }
         output1 ""
         output2 "! $name expected: \[$expected\]\n! $name got:      \[$result\]"
+        if {[info exists ::env(BF_DEV_RECORD)]} {
+          set fdRec [open $::env(BF_DEV_RECORD) a]
+          puts $fdRec [list $name $result $expected]
+          close $fdRec
+        }
         fail_test $name
+      } elseif {$ok==2} {
+        output1 " Ok (BF deviation, class [lindex $::bf_deviation($name) 2])"
+        incr ::bf_ndeviation
       } else {
         output1 " Ok"
       }
@@ -1282,6 +1300,10 @@ proc finalize_testing {} {
     foreach x [set_test_counter fail_list] {
       if {[info exists known_error($x)]} {incr nKnown}
     }
+  }
+  if {$::bf_ndeviation>0} {
+    output2 "$::bf_ndeviation tests matched a documented BF deviation\
+        (test/bf/deviations.tcl)"
   }
   if {$nKnown>0} {
     output2 "[expr {$nErr-$nKnown}] new errors and $nKnown known errors\
@@ -2622,5 +2644,20 @@ extra_schema_checks 1
 
 source $testdir/thread_common.tcl
 source $testdir/malloc_common.tcl
+
+# BF builds: load the documented deviations from stock SQLite, one entry per
+# test: {BF's exact result, stock's expected result, class, reason}.  See
+# test/bf/SQLITE_SUITE.md.  A BF build is one with PRAGMA bf_cache_stats.
+set ::bf_ndeviation 0
+if {![info exists ::bf_deviations_loaded]} {
+  set ::bf_deviations_loaded 1
+  sqlite3 bfprobe_db :memory:
+  set bfIsBf [expr {[catch {bfprobe_db eval {PRAGMA bf_cache_stats}} bfR]==0
+                    && [llength $bfR]>0}]
+  bfprobe_db close
+  if {$bfIsBf && [file readable $testdir/bf/deviations.tcl]} {
+    source $testdir/bf/deviations.tcl
+  }
+}
 
 set tester_tcl_has_run 1

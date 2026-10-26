@@ -4186,3 +4186,9 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
     reader is 0.86 MB (stock 1.58 MB), with no stall.
   - busy2 is classes D and A.
   - gate --full 60/60.
+- **Documented deviations** (`test/bf/deviations.tcl` and a hook in `test/tester.tcl`,
+  owner-approved).
+  - Reviewed classes pass only with BF's exact recorded result.  Crashes, errors and
+    hangs never pass this way.
+  - Suite: 447 -> 42 errors (11 scripts); every remaining failure is listed with its
+    reason in SQLITE_SUITE.md.
