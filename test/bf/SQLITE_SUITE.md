@@ -52,6 +52,7 @@ Getting here took three infrastructure fixes:
 | 2026-10-25 | rounds 2-3 (`6828826d3`, `231631f33`): checkpoint semantics, merge errors propagate, blob I/O, integrity_check, stale catch-up, cacheflush, replay error codes | **679** | **52** (sharedA still hangs; e_walckpt no longer does) |
 | 2026-10-26 | round 4 (`c91f1223a`): WAL deleted at close when covered, BUSY checkpoint counts, readonly_shm reseed, backup carries every row | **590** | **49** (sharedA still hangs) |
 | 2026-10-26 | round 5 (`51cb14964`): RESET_DATABASE, BUSY_RECOVERY checkpoint, empty-log reseed | **583** | **48** (sharedA still hangs) |
+| 2026-10-26 | last close merges into base pages when the log has un-backfilled frames (`ffb626187`, `522ea2f84`) | **562** | **48** (sharedA still hangs; 329,520 tests, same as before) |
 
 **Exact rowid allocation.**  `OP_NewRowid` took the base B-tree's last cell
 plus a per-root "largest rowid ever buffered", which was monotonic and never
