@@ -460,6 +460,42 @@ static int bfFlushAllCallback(void *pCtx, u32 pgno, BfMapEntry *pEntry){
 }
 
 /*
+** SQLITE_DBCONFIG_RESET_DATABASE: the VACUUM that follows discards every page,
+** so every buffered record is discarded too -- never merged: the database is
+** being treated as empty, and merging into a table's old root ran off the end
+** of it (SQLITE_CORRUPT, resetdb-620).  Each discarded leaf is noted as
+** flushed, so the reset's commit logs a marker that keeps replay from bringing
+** its records back.
+*/
+static int bfDiscardCallback(void *pCtx, u32 pgno, BfMapEntry *pEntry){
+  BfFlushAllCtx *ctx = (BfFlushAllCtx*)pCtx;
+  BfMiniPage *pMini;
+  if( pgno<=1 || pEntry->locType!=BF_LOC_MINI ) return 0;
+  pMini = (BfMiniPage*)pEntry->pPage;
+  if( !pMini || !sqlite3BfMiniPageIsDirty(pMini) ) return 0;
+  if( pMini->rootPgno>1 ){
+    bfNoteFlushed(ctx->pBf, ctx->pBtree, pMini, pMini->rootPgno);
+  }
+  sqlite3BfMiniPageMarkClean(pMini);
+  return 0;
+}
+int sqlite3BfBtreeDiscardAllDirty(Btree *p){
+  BfCache *pBf;
+  BfFlushAllCtx ctx;
+  if( !p || !p->pBt ) return SQLITE_OK;
+  pBf = sqlite3PagerGetBfCache(p->pBt->pPager);
+  if( !pBf || p->inTrans!=TRANS_WRITE ) return SQLITE_OK;
+  memset(&ctx, 0, sizeof(ctx));
+  ctx.pBf = pBf;
+  ctx.pBtree = p;
+  if( sqlite3BfDirtyListIterate(pBf, bfDiscardCallback, &ctx) ){
+    sqlite3BfMapIterate(pBf, bfDiscardCallback, &ctx);
+  }
+  pBf->bDirtyInserts = 0;
+  return pBf->bFlushedOom ? SQLITE_NOMEM_BKPT : SQLITE_OK;
+}
+
+/*
 ** Flush ALL dirty mini-pages in pBf to their base B-tree tables.
 ** Called at commit time before sqlite3PagerCommitPhaseOne.  Returns the first
 ** error; every caller must propagate it (see bfApplyOneRecord).

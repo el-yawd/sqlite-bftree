@@ -212,6 +212,55 @@ was narrowed to stock's condition.
 createFlag==1 may fail; the pager spills and retries with createFlag==2.
 pcache1 marks that allocation benign, and BF now does too.
 
+### Round 5, 2026-10-26: locking and file-level scripts
+
+**RESET_DATABASE corrupted (resetdb-620/630).**  VACUUM in reset mode merged
+the buffered records into a database being treated as empty, and ran off
+the end: SQLITE_CORRUPT.  A reset discards all content, so it now discards
+the buffered records (`sqlite3BfBtreeDiscardAllDirty`).  It also notes each
+discarded leaf as flushed, so the reset's commit logs markers that stop
+replay from bringing the records back.
+
+**Checkpoint under a superlock raised an error (superlock 2.5-5.x).**  When
+the region step cannot even read the log (SQLITE_BUSY_RECOVERY), the
+checkpoint now returns SQLITE_BUSY with -1/-1, as stock does.  The extended
+code had escaped as a "database is locked" error.
+
+**Empty log, changed database (generalises round 4's readonly_shm fix).**
+When BeginRead reports "changed" and the log is empty, the database file is
+the whole state and its region may have moved on: another connection
+checkpointed and deleted the log, or the file was replaced.  BF now reseeds
+the record index from the region (`sqlite3WalBfDbChanged`), the analogue of
+stock's pager_reset on "changed".
+
+**Investigated, not fixed: superlock 6.x.**  The test swaps database and WAL
+files behind SQLite's back, leaving the `-shm` unswapped, so connections
+closing during the swap see a stale log index.  With the stale index
+reporting an empty log, a BF connection deleted a WAL whose record frames
+nothing else held.  Stock survives because its backfill copies pages.  This
+is a pathological external-overwrite scenario, and it already failed at
+baseline.
+
+**Not bugs, round 5:**
+- **Format version 3** (as corruptA):
+  - rdonly-1.4/1.5: write-version 3 means "read-only, from a newer SQLite" to
+    stock, and is BF's writable region format.  Consequence: BF would open as
+    writable a file a future SQLite marked version 3.
+  - memdb1-810/820: a closed BF database leaves its rows in the region (format
+    3), which an in-memory database does not read.  *Possible change (owner
+    decision):* the last close merges into base pages instead of the region,
+    so a cleanly closed BF database is an ordinary SQLite file.
+- **Hot-journal / I/O pattern:** tkt3457 (copies a journal a buffered
+  transaction never created) and io-4.2.1 (expects a journal right after a
+  buffered INSERT).
+- **Deferred freeing:** shortread1-1.2.  A buffered DELETE of a row with
+  overflow pages frees them at merge, so `freelist_count` lags.
+- **Page-cache residency:** exclusive2-1.9.  The test edits the change counter
+  so an exclusive-mode connection keeps serving stale cached pages, and
+  expects the stale answer.  BF keeps no leaf pages resident (one pool), so
+  it re-reads and returns the current data.
+- **Frame counts:** interrupt2-4.2.  BF's checkpoint adds frames.
+
 **Not bugs, round 4:**
 - **Frame format:** walcksum and wal-18.  Their Tcl helpers address frames
   at `32 + n*(24+pgsz)`.  BF's record frames are variable-length (C4a), so

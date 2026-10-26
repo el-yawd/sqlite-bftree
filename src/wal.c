@@ -6398,7 +6398,7 @@ static int walBfCatchUp(Wal *pWal){
 #ifndef SQLITE_BF_NO_CROSSGEN
   if( memcmp(pWal->aBfSalt, pWal->hdr.aSalt, sizeof(pWal->aBfSalt))!=0
    && pWal->pBfWal && !pWal->bBfNeedSeed && !pWal->bBfPrune && !pWal->bBfCross
-   && pWal->bBfSegKnown && !(pWal->bShmUnreliable && pWal->hdr.mxFrame==0) ){
+   && pWal->bBfSegKnown ){
     /* C4d: a new log generation.  The old one is gone, but every frame of it
     ** past iBfIngested is described by region segments (a restart needs the
     ** log backfilled, and backfill stops at a region commit): fold the index
@@ -6424,16 +6424,7 @@ static int walBfCatchUp(Wal *pWal){
   }else
 #endif
   if( memcmp(pWal->aBfSalt, pWal->hdr.aSalt, sizeof(pWal->aBfSalt))!=0
-   || pWal->iBfIngested>pWal->hdr.mxFrame
-   || (pWal->bShmUnreliable && pWal->hdr.mxFrame==0) ){
-    /* bShmUnreliable with an empty log (readonly_shm, no writable -shm, the
-    ** log shorter than its header): nothing tells this connection what
-    ** changed between its transactions -- a log truncated back to 0 bytes
-    ** looks the same before and after, while the region in the database file
-    ** moved on.  Stock resets its page cache on every such read transaction
-    ** (walBeginShmUnreliable sets *pChanged for exactly this case); this is
-    ** the same for the record index, and the btree layer then rebuilds the
-    ** cache from the region (walro2 3.2.1, 4.1.3). */
+   || pWal->iBfIngested>pWal->hdr.mxFrame ){
     pWal->bBfTouchOk = 0;    /* the frames between are gone: full rebuild */
     pWal->bBfSegKnown = 0;
     pWal->bBfCross = 0;
@@ -6531,6 +6522,29 @@ static int walBfCatchUp(Wal *pWal){
   sqlite3_free(aFrame);
   return rc;
 }
+/*
+** The pager saw the database change (BeginRead reported "changed") and the
+** log is empty, so the database file is the whole committed state -- and its
+** region may have moved on with nothing in the log saying so: another
+** connection checkpointed and deleted or truncated the log (readonly_shm:
+** walro2 3.2.1, 4.1.3), or the file was replaced under a superlock
+** (superlock 6.x).  A log emptied that way looks the same before and after.
+** Stock resets its page cache on "changed"; this is the same reset for the
+** record index: drop it and reseed from the region.
+*/
+void sqlite3WalBfDbChanged(Wal *pWal){
+  if( pWal==0 || pWal->hdr.mxFrame!=0 ) return;
+  pWal->bBfTouchOk = 0;
+  pWal->bBfSegKnown = 0;
+  pWal->bBfCross = 0;
+  sqlite3BfWalIndexFree(pWal->pBfWal);
+  pWal->pBfWal = 0;
+  pWal->bBfNeedSeed = 1;
+  pWal->bBfPrune = 0;
+  pWal->iBfIngested = 0;
+  memcpy(pWal->aBfSalt, pWal->hdr.aSalt, sizeof(pWal->aBfSalt));
+}
+
 /* True when the record index does not yet reflect this connection's snapshot
 ** (the same test walBfCatchUp itself starts from). */
 int sqlite3WalBfBehind(Wal *pWal){

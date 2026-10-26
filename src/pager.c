@@ -3367,6 +3367,7 @@ static int pagerBeginReadTransaction(Pager *pPager){
     ** btreeBeginTrans sees the data version this reset bumped and calls
     ** sqlite3BfBtreeSnapshotRehydrate.  Here only the WAL's record index is
     ** brought up to the new snapshot, which that rebuild replays. */
+    if( rc==SQLITE_OK && changed ) sqlite3WalBfDbChanged(pPager->pWal);
     if( rc==SQLITE_OK ) rc = sqlite3WalBfCatchUp(pPager->pWal);
 #endif
   }

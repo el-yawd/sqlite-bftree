@@ -4125,3 +4125,17 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 4".
   backup_malloc 9 -> 0; everything left in those scripts is counts or format.
 - **Verified:** gate --full 60/60; a hand durability check of close/reopen (writer last,
   reader last, stale reader last) keeps every row.
+
+### 2026-10-26 (cont.) — Claude Opus 5.5 — SQLite suite, round 5: locking and file-level scripts
+
+Details in `test/bf/SQLITE_SUITE.md` "Round 5".
+- **RESET_DATABASE** discards buffered records instead of merging them into an emptied
+  database (resetdb 2 -> 0).
+- **Checkpoint:** SQLITE_BUSY_RECOVERY becomes SQLITE_BUSY with -1/-1 (superlock 9 -> 4).
+- **Empty log + "changed"** reseeds the record index from the region
+  (`sqlite3WalBfDbChanged`).
+- **Classified:** rdonly, memdb1, tkt3457, io, shortread1, exclusive2, interrupt2.
+- **Open owner decision:** should the LAST close merge into base pages, so a cleanly closed
+  BF database is an ordinary format-2 file (memdb1, and stock compatibility)?
+- **superlock 6.x:** investigated, not fixed (files swapped under a stale -shm).
+- `gate --full`: 60/60.

@@ -7268,7 +7268,12 @@ static int btreeBfParkOnMini(BtCursor *pCur, i64 intKey){
 */
 int sqlite3BtreeBfVacuum(Btree *p, int bAfter){
   if( !bAfter ){
-    int rc = sqlite3BfBtreeFlushAllDirty(p);
+    /* A reset (SQLITE_DBCONFIG_RESET_DATABASE) discards all content: drop the
+    ** buffered records rather than merge them into a database being treated
+    ** as empty (sqlite3BfBtreeDiscardAllDirty). */
+    int rc = (p->db->flags & SQLITE_ResetDatabase)
+           ? sqlite3BfBtreeDiscardAllDirty(p)
+           : sqlite3BfBtreeFlushAllDirty(p);
     if( rc!=SQLITE_OK ) return rc;
 # if defined(SQLITE_BF_INSERT_BUFFERING)
     /* Stage the CLEARs NOW: sqlite3BtreeCopyFile commits main through
@@ -15133,6 +15138,15 @@ int sqlite3BtreeCheckpoint(Btree *p, int eMode, int *pnLog, int *pnCkpt){
           ** errors and non-WAL databases (wal5 5.x.6, 2.4.x). */
           sqlite3PagerBfLogCounts(pBt->pPager, pnLog, pnCkpt);
           if( eMode==SQLITE_CHECKPOINT_PASSIVE ) rc = SQLITE_OK;
+          bSkipped = 1;
+        }else if( (rc & 0xff)==SQLITE_BUSY ){
+          /* The log could not even be read (SQLITE_BUSY_RECOVERY: another
+          ** process holds the locks recovery needs).  Stock's checkpoint
+          ** reports SQLITE_BUSY with unknown counts in every mode
+          ** (superlock 2.5). */
+          if( pnLog ) *pnLog = -1;
+          if( pnCkpt ) *pnCkpt = -1;
+          rc = SQLITE_BUSY;
           bSkipped = 1;
         }
         sqlite3PagerBfCkptUnlock(pBt->pPager);

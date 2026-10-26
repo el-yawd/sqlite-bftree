@@ -1059,6 +1059,7 @@ SQLITE_PRIVATE int sqlite3BfBtreeDebugHasDirtyMiniPage(BtShared *pBt, Pgno pgno)
 /* Flush all dirty mini-pages for a B-tree to base pages (called at commit). */
 SQLITE_PRIVATE int sqlite3BfBtreeFlushAllDirty(Btree *p);
 SQLITE_PRIVATE int sqlite3BfBtreeFlushRc(Btree *p);
+SQLITE_PRIVATE int sqlite3BfBtreeDiscardAllDirty(Btree *p);
 SQLITE_PRIVATE int sqlite3BfBtreeBlobWriteBegin(BtCursor *pCur);
 SQLITE_PRIVATE void sqlite3BfBtreeForgetRow(BtCursor *pCur);
 SQLITE_PRIVATE int sqlite3BfBtreeMerging(BtShared *pBt);
