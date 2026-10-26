@@ -5,8 +5,12 @@
 # of merging them into their leaves.  Checks, against stock SQLite on the same
 # statements (no region, every row in a leaf):
 #   1. the rows survive a TRUNCATE checkpoint and a reopen (seeded from the
-#      region), with a secondary index, a buffered DELETE and UPDATE;
-#   2. stock SQLite refuses the file while a region exists (version 3);
+#      region), with a secondary index, a buffered DELETE and UPDATE.  The BF
+#      load ends in kill -9: since 2026-10-26 the LAST clean close merges the
+#      region away (sqlite3BfBtreeCloseCheckpoint), so only an unclean end (or
+#      another open connection) leaves a region for a reopen to seed from;
+#   2. stock SQLite refuses the file while a region exists (version 3), and
+#      reads it once a clean last close has merged it (version 2);
 #   3. PRAGMA integrity_check passes (it merges everything first);
 #   4. DROP TABLE and VACUUM keep every row;
 #   5. leaving WAL mode merges everything, empties the region, deletes the log,
@@ -41,16 +45,23 @@ SQL
 }
 Q="SELECT count(*), total(w), total(length(v)), (SELECT v FROM t WHERE k=9), (SELECT count(*) FROM t WHERE k=12) FROM t;"
 
-load | "$BIN" "$DIR/bf.db" > /dev/null || fail "BF load"
+( { load; echo '.system kill -9 $PPID'; } | "$BIN" "$DIR/bf.db" ) > /dev/null 2>&1
+[ -s "$DIR/bf.db" ] || fail "BF load"
 load | "$STOCK" "$DIR/st.db" > /dev/null || fail "stock load"
 want=$("$STOCK" "$DIR/st.db" "$Q")
 
-got=$("$BIN" "$DIR/bf.db" "$Q")
-[ "$got" = "$want" ] || fail "after reopen: '$got' want '$want'"
-pages=$("$BIN" "$DIR/bf.db" "SELECT count(*) FROM t; PRAGMA bf_cache_stats" | sed -n "s/^region_seeds|//p")
-[ "${pages:-0}" -ge 1 ] || fail "the reopen did not seed from a region"
-
 "$STOCK" "$DIR/bf.db" "SELECT 1" > /dev/null 2>&1 && fail "stock opened a database with a region"
+
+got=$("$BIN" "$DIR/bf.db" "$Q; PRAGMA bf_cache_stats" | sed -n '1p;s/^region_seeds|//p' | tr '\n' ' ')
+case "$got" in
+  "$want "0*|"$want ") fail "the reopen did not seed from a region: '$got'";;
+  "$want "*) ;;
+  *) fail "after reopen: '$got' want '$want'";;
+esac
+
+# That reopen was the last connection: its close merged the region away.
+got=$("$STOCK" "$DIR/bf.db" "$Q") || fail "stock cannot read the database after a clean last close"
+[ "$got" = "$want" ] || fail "stock after a clean last close: '$got' want '$want'"
 
 ic=$("$BIN" "$DIR/bf.db" "PRAGMA integrity_check")
 [ "$ic" = "ok" ] || fail "integrity_check: $ic"

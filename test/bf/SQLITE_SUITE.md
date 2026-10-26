@@ -247,10 +247,15 @@ baseline.
   - rdonly-1.4/1.5: write-version 3 means "read-only, from a newer SQLite" to
     stock, and is BF's writable region format.  Consequence: BF would open as
     writable a file a future SQLite marked version 3.
-  - memdb1-810/820: a closed BF database leaves its rows in the region (format
-    3), which an in-memory database does not read.  *Possible change (owner
-    decision):* the last close merges into base pages instead of the region,
-    so a cleanly closed BF database is an ordinary SQLite file.
+  - memdb1-810/820: a closed BF database left its rows in the region (format
+    3), which an in-memory database does not read.  **Changed 2026-10-26 (owner
+    decision):** the last connection to close merges every record into base
+    pages and frees the region (`sqlite3BfBtreeCloseCheckpoint`).  A cleanly
+    closed BF database is now an ordinary format-2 SQLite file that stock
+    SQLite reads.  "Last" is detected by the test sqlite3WalClose uses: an
+    EXCLUSIVE file lock, held to the close.  memdb1-810/820 pass.  830
+    expects a checkpoint of a WAL-less copy to report "malformed", which
+    stock's backfill detects and BF's merge does not reach.
 - **Hot-journal / I/O pattern:** tkt3457 (copies a journal a buffered
   transaction never created) and io-4.2.1 (expects a journal right after a
   buffered INSERT).
@@ -273,6 +278,16 @@ baseline.
 - **Layout and bookkeeping:** stat-2.1 (dbstat page layout) and mutex1
   (BF allocates its own mutexes).
 - **Out of scope:** concurrent9 uses BEGIN CONCURRENT.
+
+**Cost of the last-close merge, e_walckpt:** the last close now writes (a
+merge commit) whenever a region exists, where stock's close wrote nothing.
+e_walckpt 3.2.x installs an xWrite callback that calls `checkpoint db2`, and
+that callback fires while db2 is closing: the test harness dereferences the
+closing handle and segfaults, so the script stops early.  Writes during close
+are legal SQLite behaviour (stock's close checkpoint writes whenever its log
+has frames left), but **the errors e_walckpt no longer reports are not
+fixes**.  The suite's error count for this script is not comparable to
+earlier rows.
 
 **Not bugs, round 4:**
 - **Frame format:** walcksum and wal-18.  Their Tcl helpers address frames

@@ -15089,6 +15089,28 @@ int sqlite3BfBtreeMergeAll(Btree *p){
   }
   return rc;
 }
+/*
+** The close-time checkpoint (main.c, sqlite3LeaveMutexAndCloseZombie).
+** Owner, 2026-10-26: the LAST connection to close merges every buffered record
+** into the base b-trees and frees the region (as leaving WAL mode does), so a
+** cleanly closed BF database is an ordinary SQLite file: format 2, readable by
+** stock SQLite, by sqlite3_deserialize and in rollback mode (memdb1-810).  The
+** cost is that full merge, once per database, at the last close.  Any other
+** connection keeps the cheap PASSIVE region checkpoint.  If the merge fails,
+** the region checkpoint still runs: no record is ever left only in a log the
+** close then deletes (sqlite3WalClose keeps a log it does not see covered).
+*/
+int sqlite3BfBtreeCloseCheckpoint(Btree *p){
+  int rc = SQLITE_DONE;
+  if( p==0 ) return SQLITE_OK;
+  if( sqlite3PagerBfLockLast(p->pBt->pPager) ){
+    rc = sqlite3BfBtreeMergeAll(p);
+  }
+  if( rc!=SQLITE_OK ){
+    rc = sqlite3BtreeCheckpoint(p, SQLITE_CHECKPOINT_PASSIVE, 0, 0);
+  }
+  return rc;
+}
 int sqlite3BfBtreeLeaveWal(Btree *p){
   int rc = sqlite3BfBtreeMergeAll(p);
   if( rc==SQLITE_OK && p ) sqlite3PagerBfNoPersistWal(p->pBt->pPager);

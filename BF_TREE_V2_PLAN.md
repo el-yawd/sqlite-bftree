@@ -4139,3 +4139,20 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
   BF database is an ordinary format-2 file (memdb1, and stock compatibility)?
 - **superlock 6.x:** investigated, not fixed (files swapped under a stale -shm).
 - `gate --full`: 60/60.
+
+### 2026-10-26 (cont.) — Claude Opus 5.5 — last close merges into base pages (owner decision)
+
+- **Owner: yes.**  The last connection to close merges every record into the base b-trees
+  and frees the region (`sqlite3BfBtreeCloseCheckpoint`, main.c).  A cleanly closed BF
+  database is now an ordinary format-2 SQLite file: stock reads it, and so do
+  sqlite3_deserialize and rollback mode.
+- **How "last" is detected:** `sqlite3PagerBfLockLast`, an EXCLUSIVE lock on the database
+  file, the same test sqlite3WalClose uses; the lock is kept until close.  Other closers keep
+  the PASSIVE region checkpoint.
+- **Cost:** a full merge, once per database, at the last close.
+- **Side effect:** that close writes when a region exists.  e_walckpt's xWrite callback then
+  touches the closing handle and segfaults, so the script stops early; its lower error count
+  is NOT a fix.
+- **bench/region_repro.sh** now ends the BF load with kill -9 (an unclean end keeps the
+  region to seed from).  It also checks that stock reads the file after a clean last close.
+- Verified: gate --full 60/60; hand checks: format 0202 after close, stock reads every row.

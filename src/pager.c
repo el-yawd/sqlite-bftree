@@ -4572,6 +4572,23 @@ BfWalIndex *sqlite3PagerBfSeedIndex(Pager *pPager){
 #endif
   return 0;
 }
+/*
+** Is this the database's last open connection?  The test sqlite3WalClose uses
+** to decide whether to delete the log: in WAL mode every connection holds a
+** SHARED lock on the database file, so EXCLUSIVE is granted only when no other
+** connection has it open.  On success the lock is KEPT -- nothing can connect
+** before this connection closes -- and sqlite3WalClose, which takes the same
+** lock, then finds it held.  On failure it is released back to SHARED.
+*/
+int sqlite3PagerBfLockLast(Pager *pPager){
+#ifndef SQLITE_OMIT_WAL
+  if( pPager && pagerUseWal(pPager) && !pPager->readOnly && isOpen(pPager->fd) ){
+    if( sqlite3OsLock(pPager->fd, SQLITE_LOCK_EXCLUSIVE)==SQLITE_OK ) return 1;
+    sqlite3OsUnlock(pPager->fd, SQLITE_LOCK_SHARED);
+  }
+#endif
+  return 0;
+}
 void sqlite3PagerBfNoPersistWal(Pager *pPager){
 #ifndef SQLITE_OMIT_WAL
   if( pPager && pagerUseWal(pPager) ) sqlite3WalBfNoPersist(pPager->pWal);

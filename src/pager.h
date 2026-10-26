@@ -329,6 +329,7 @@ int sqlite3PagerBfNeedSeed(Pager*);
 struct BfWalIndex *sqlite3PagerBfSeedIndex(Pager*);
 void sqlite3PagerBfSeedDone(Pager*);
 void sqlite3PagerBfNoPersistWal(Pager*);
+int sqlite3PagerBfLockLast(Pager*);
 void sqlite3PagerBfGeneration(Pager*, u32 *aSalt, u32 *pmxFrame);
 u32 sqlite3PagerBfHeadFrame(Pager*);
 void sqlite3PagerBfTouchReset(Pager*);

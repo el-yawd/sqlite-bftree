@@ -255,6 +255,7 @@ int sqlite3BtreeBfArmBlind(BtCursor*, i64);
 int sqlite3BtreeBfVacuum(Btree*, int);
 int sqlite3BtreeBfCacheFlush(Btree*);
 int sqlite3BtreeBfBackupSource(Btree*);
+int sqlite3BfBtreeCloseCheckpoint(Btree*);
 #endif
 int sqlite3BtreeTableMoveto(
   BtCursor*,

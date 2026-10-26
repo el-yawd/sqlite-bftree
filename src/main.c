@@ -1423,7 +1423,8 @@ void sqlite3LeaveMutexAndCloseZombie(sqlite3 *db){
   for(j=0; j<db->nDb; j++){
     Btree *pBt = db->aDb[j].pBt;
     if( pBt ){
-      (void)sqlite3BtreeCheckpoint(pBt, SQLITE_CHECKPOINT_PASSIVE, 0, 0);
+      /* The last connection merges into base pages (owner, 2026-10-26). */
+      (void)sqlite3BfBtreeCloseCheckpoint(pBt);
     }
   }
 #endif
