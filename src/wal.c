@@ -6785,6 +6785,28 @@ void sqlite3WalBfCkptUnlock(Wal *pWal){
 ** checkpointed as many frames as it safely could -- BF: none (see the plan,
 ** 2026-10-25) -- so report the log's frames and how many are backfilled.
 */
+/*
+** A PASSIVE checkpoint's region step exists to make frames safe to backfill.
+** If this connection's last region step still covers frames the backfill has
+** not reached (a reader holds an older snapshot), another one would only add
+** a segment no backfill can use yet -- per commit, while the reader stays.
+** Instead re-arm the backfill cap at that coverage (every record up to it is
+** in the region or a page) and return 1: the caller skips the region step.
+*/
+int sqlite3WalBfReuseCover(Wal *pWal){
+  u32 nB;
+  if( pWal==0 || !pWal->bBfCovered || pWal->nWiData<=0 || pWal->apWiData[0]==0 ){
+    return 0;
+  }
+  if( memcmp(pWal->aBfCoveredSalt, pWal->hdr.aSalt, 8)!=0 ) return 0;
+  nB = ((volatile WalCkptInfo*)&(pWal->apWiData[0][sizeof(WalIndexHdr)/2]))
+          ->nBackfill;               /* raw shm read, as sqlite3WalBfLogCounts */
+  if( pWal->iBfCovered<=nB ) return 0;
+  pWal->bBfCkptCap = 1;
+  pWal->iBfCkptCap = pWal->iBfCovered;
+  memcpy(pWal->aBfCkptSalt, pWal->aBfCoveredSalt, 8);
+  return 1;
+}
 void sqlite3WalBfLogCounts(Wal *pWal, int *pnLog, int *pnCkpt){
   if( pnLog ) *pnLog = -1;
   if( pnCkpt ) *pnCkpt = -1;

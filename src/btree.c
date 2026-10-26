@@ -15156,7 +15156,10 @@ int sqlite3BtreeCheckpoint(Btree *p, int eMode, int *pnLog, int *pnCkpt){
         ** WRITE lock retried for as long as the handler said so: forever in
         ** e_walckpt 3.2.2 (2026-10-25).  nBusy<0 is how
         ** sqlite3InvokeBusyHandler is told not to call it. */
-        if( eMode==SQLITE_CHECKPOINT_PASSIVE ){
+        if( eMode==SQLITE_CHECKPOINT_PASSIVE
+         && sqlite3PagerBfReuseCover(pBt->pPager) ){
+          rc = SQLITE_OK;   /* backfill still behind the last region step */
+        }else if( eMode==SQLITE_CHECKPOINT_PASSIVE ){
           int nBusySaved = p->db->busyHandler.nBusy;
           p->db->busyHandler.nBusy = -1;
           rc = bfCheckpointMaterialize(p, 0);

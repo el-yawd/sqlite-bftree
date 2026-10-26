@@ -304,6 +304,7 @@ int sqlite3PagerBfSyncPending(Pager*);
 int sqlite3PagerBfCkptLock(Pager*);
 void sqlite3PagerBfCkptUnlock(Pager*);
 void sqlite3PagerBfLogCounts(Pager*, int*, int*);
+int sqlite3PagerBfReuseCover(Pager*);
 int sqlite3PagerBfWriteLockFirst(Pager*);
 void sqlite3PagerBfWriteUnlockFirst(Pager*);
 #ifndef BF_CROSSINFO_TYPEDEF

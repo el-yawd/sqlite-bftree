@@ -4177,3 +4177,12 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
     51/60).  It was reverted; the narrow version is gate-green 60/60.
 - **Stated limit:** FULL+ checkpoints with an older reader return BUSY (the region commit
   adds frames that reader cannot see).
+- **Class U resolved.**
+  - e_walauto was a real deviation: the 2026-10-18 auto-checkpoint throttle (for BEGIN
+    CONCURRENT) broke SQLite's documented per-commit rule.
+  - Fix: the throttle applies only with BEGIN CONCURRENT compiled in.  The thesis build
+    checkpoints per commit past the threshold, and skips the region step while the backfill
+    is still behind its last coverage (`sqlite3WalBfReuseCover`).  The WAL under a long
+    reader is 0.86 MB (stock 1.58 MB), with no stall.
+  - busy2 is classes D and A.
+  - gate --full 60/60.

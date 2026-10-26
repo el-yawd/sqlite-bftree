@@ -2523,8 +2523,16 @@ int sqlite3WalDefaultHook(
   const char *zDb,       /* Database */
   int nFrame             /* Size of WAL */
 ){
-#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
-  /* BF (2026-10-18): once per threshold of NEW frames, not once per commit.
+#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING) \
+    && !defined(SQLITE_OMIT_CONCURRENT)
+  /* Only with BEGIN CONCURRENT compiled in.  Without it (the thesis build,
+  ** one writer: owner, 2026-10-25) this is stock's documented rule, a
+  ** checkpoint after every commit while the log has nFrame or more frames.
+  ** The throttle below deviated from it: a checkpoint a reader blocked was not
+  ** retried when the reader left until nMin more frames arrived
+  ** (e_walauto 1.x.12.5: nBackfill stayed at 7, stock reaches 1559).
+  **
+  ** BF (2026-10-18): once per threshold of NEW frames, not once per commit.
   ** Stock checkpoints after every commit while the log is past the threshold,
   ** which is cheap for it.  A BF checkpoint is a system transaction (it
   ** writes a region segment and fsyncs under the write lock) and, under

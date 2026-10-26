@@ -214,6 +214,33 @@ was narrowed to stock's condition.
 createFlag==1 may fail; the pager spills and retries with createFlag==2.
 pcache1 marks that allocation benign, and BF now does too.
 
+### Round 7, 2026-10-26: class U (the unexplained 3%)
+
+**Auto-checkpoint deviated from SQLite's documented rule (e_walauto 12.5).**
+SQLite: "a checkpoint is run after a commit if the WAL has N or more
+frames".  BF throttled it to once per N *new* frames, for BEGIN CONCURRENT
+throughput (2026-10-18), so a checkpoint a reader blocked was not retried
+when the reader left until N more frames arrived.  Now:
+- the throttle applies only with BEGIN CONCURRENT compiled in;
+- the thesis build (`OMIT_CONCURRENT`) checkpoints after every commit past
+  the threshold, as stock does;
+- the per-commit cost is avoided where it was waste: while the backfill is
+  still behind this connection's last region step (a reader blocks it), a
+  PASSIVE checkpoint skips the region step and backfills up to that existing
+  coverage (`sqlite3WalBfReuseCover`).
+
+Measured on the e_walauto scenario (1,000 commits under a long reader):
+
+| | WAL size | backfill progress after the reader leaves |
+|---|---|---|
+| stock | 1.58 MB | next commit |
+| BF, throttled | 0.89 MB | stalled |
+| BF, now | 0.86 MB | next commit (up to coverage), then restarts |
+
+What remains in e_walauto is exact frame counts (class A).
+
+**busy2:** 1.x.3 is lock-first timing (class D); 2.x is frame counts (class A).
+
 ### Round 6, 2026-10-26: class A, the WAL footprint (72% of what remained)
 
 **An empty region was written on every first checkpoint.**  A checkpoint

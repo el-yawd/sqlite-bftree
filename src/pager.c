@@ -4851,6 +4851,12 @@ void sqlite3PagerBfCkptUnlock(Pager *pPager){
   if( pPager && pPager->pWal ) sqlite3WalBfCkptUnlock(pPager->pWal);
 #endif
 }
+int sqlite3PagerBfReuseCover(Pager *pPager){
+#ifndef SQLITE_OMIT_WAL
+  if( pPager && pPager->pWal ) return sqlite3WalBfReuseCover(pPager->pWal);
+#endif
+  return 0;
+}
 void sqlite3PagerBfLogCounts(Pager *pPager, int *pnLog, int *pnCkpt){
   if( pnLog ) *pnLog = -1;
   if( pnCkpt ) *pnCkpt = -1;
