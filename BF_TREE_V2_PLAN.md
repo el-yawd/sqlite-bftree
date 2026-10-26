@@ -4156,3 +4156,10 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
 - **bench/region_repro.sh** now ends the BF load with kill -9 (an unclean end keeps the
   region to seed from).  It also checks that stock reads the file after a clean last close.
 - Verified: gate --full 60/60; hand checks: format 0202 after close, stock reads every row.
+- **Refined the same day:** merge only when the log has frames not yet backfilled
+  (`nLog>nCkpt`), which is when stock's close writes the file.
+  - The unconditional version made a read-only session rewrite a region file
+    (waloverwrite-1.x.9, a new failure), and made e_walckpt's write callback crash the
+    harness at close.
+  - Both are fixed; region_repro checks that a read-only close leaves the file alone and
+    that a writing close merges it.  gate --full 60/60.

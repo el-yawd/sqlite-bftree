@@ -15102,8 +15102,17 @@ int sqlite3BfBtreeMergeAll(Btree *p){
 */
 int sqlite3BfBtreeCloseCheckpoint(Btree *p){
   int rc = SQLITE_DONE;
+  int nLog = 0, nCkpt = 0;
   if( p==0 ) return SQLITE_OK;
-  if( sqlite3PagerBfLockLast(p->pBt->pPager) ){
+  /* Only when the log has frames not yet backfilled: that is exactly when
+  ** stock's close writes the database file.  A connection that merely read a
+  ** database holding a region, or closes after a full checkpoint, leaves the
+  ** file as it found it (waloverwrite-1.x.9 pairs that file with another log;
+  ** e_walckpt 3.2.x has a write callback that must not fire at close).  A
+  ** stale count only means the region checkpoint below runs instead -- never
+  ** an unsafe close. */
+  sqlite3PagerBfLogCounts(p->pBt->pPager, &nLog, &nCkpt);
+  if( nLog>nCkpt && sqlite3PagerBfLockLast(p->pBt->pPager) ){
     rc = sqlite3BfBtreeMergeAll(p);
   }
   if( rc!=SQLITE_OK ){

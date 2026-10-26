@@ -279,15 +279,20 @@ baseline.
   (BF allocates its own mutexes).
 - **Out of scope:** concurrent9 uses BEGIN CONCURRENT.
 
-**Cost of the last-close merge, e_walckpt:** the last close now writes (a
-merge commit) whenever a region exists, where stock's close wrote nothing.
-e_walckpt 3.2.x installs an xWrite callback that calls `checkpoint db2`, and
-that callback fires while db2 is closing: the test harness dereferences the
-closing handle and segfaults, so the script stops early.  Writes during close
-are legal SQLite behaviour (stock's close checkpoint writes whenever its log
-has frames left), but **the errors e_walckpt no longer reports are not
-fixes**.  The suite's error count for this script is not comparable to
-earlier rows.
+**Refined the same day: merge only when stock's close would write.**  The
+first version merged at every last close where a region existed, and was
+wrong twice:
+- waloverwrite-1.x.9 (a new failure): a session that only READ a database
+  holding a region rewrote the file at close.  The test then paired that
+  file with another log, and the result read as corrupt.
+- e_walckpt 3.2.x: its xWrite callback fired during the close and segfaulted
+  the harness, so the script stopped early.
+
+The merge now runs only when the log has frames not yet backfilled, which is
+exactly when stock's close writes the database file.  A read-only session,
+or a close right after a full checkpoint, leaves the file as it found it.
+waloverwrite passes again, and e_walckpt runs to completion with its earlier
+20 classified errors.
 
 **Not bugs, round 4:**
 - **Frame format:** walcksum and wal-18.  Their Tcl helpers address frames

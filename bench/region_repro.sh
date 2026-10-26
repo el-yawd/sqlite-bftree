@@ -9,8 +9,9 @@
 #      load ends in kill -9: since 2026-10-26 the LAST clean close merges the
 #      region away (sqlite3BfBtreeCloseCheckpoint), so only an unclean end (or
 #      another open connection) leaves a region for a reopen to seed from;
-#   2. stock SQLite refuses the file while a region exists (version 3), and
-#      reads it once a clean last close has merged it (version 2);
+#   2. stock SQLite refuses the file while a region exists (version 3); a
+#      read-only session leaves it so, and a writing session's clean last
+#      close merges it (version 2) so stock reads it;
 #   3. PRAGMA integrity_check passes (it merges everything first);
 #   4. DROP TABLE and VACUUM keep every row;
 #   5. leaving WAL mode merges everything, empties the region, deletes the log,
@@ -59,7 +60,12 @@ case "$got" in
   *) fail "after reopen: '$got' want '$want'";;
 esac
 
-# That reopen was the last connection: its close merged the region away.
+# That reopen only read, so its close left the file alone, as stock's close
+# does with an empty log: still a region, still refused by stock.
+"$STOCK" "$DIR/bf.db" "SELECT 1" > /dev/null 2>&1 && fail "a read-only session rewrote the file"
+# A session that writes leaves frames to backfill, so its last close merges
+# the region away (sqlite3BfBtreeCloseCheckpoint): an ordinary SQLite file.
+"$BIN" "$DIR/bf.db" "INSERT INTO t VALUES(5,'scratch',-5); DELETE FROM t WHERE k=5;" > /dev/null || fail "write session"
 got=$("$STOCK" "$DIR/bf.db" "$Q") || fail "stock cannot read the database after a clean last close"
 [ "$got" = "$want" ] || fail "stock after a clean last close: '$got' want '$want'"
 
