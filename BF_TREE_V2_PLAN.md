@@ -4163,3 +4163,17 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
     harness at close.
   - Both are fixed; region_repro checks that a read-only close leaves the file alone and
     that a writing close merges it.  gate --full 60/60.
+
+### 2026-10-26 (cont.) — Claude Opus 5.5 — class A of the remaining suite failures: the WAL footprint
+
+- **Breakdown of the remaining failures** (SQLITE_SUITE.md): 72% WAL/db size and frame counts,
+  11% frame format (walcksum), 8% memory/stats accounting.  The owner chose to attack class A.
+- **Empty-region fix.**  The region step no longer writes a pages-only segment when no region
+  exists; a checkpoint of unbuffered rows now matches stock exactly.  wal5 188->136,
+  wal 93->41, walbak 11->6.
+- **SQLITE_PROTOCOL fix.**  `walIndexRecover` skips the CKPT lock that BF's checkpoint holds
+  (walsetlk 1.7).
+  - A first version set `ckptLock` and LOST committed rows in the crash oracles (gate red,
+    51/60).  It was reverted; the narrow version is gate-green 60/60.
+- **Stated limit:** FULL+ checkpoints with an older reader return BUSY (the region commit
+  adds frames that reader cannot see).

@@ -14899,7 +14899,14 @@ static int bfRegionCheckpoint(Btree *p){
       }
     }
     nPages2 = j;
-    if( inc.nEntry>0 || bTree ){
+    /* Page entries serve a reader crossing a later log restart, and that
+    ** reader can only cross incrementally along an existing segment chain
+    ** (bfRegionCrossGen).  With no region and no record entries there is no
+    ** chain to extend: a crossing reader rebuilds in full anyway, so a
+    ** pages-only segment would create a region -- extra frames, a larger
+    ** file, format 3 -- for a database that never buffered a row
+    ** (wal5 and wal: every checkpoint of unbuffered rows grew the file). */
+    if( inc.nEntry>0 || (bTree && iHead!=0) ){
       for(k=0; k<nPages2; k++) bfRegPutPage(&inc, aPages[k]);
     }
   }

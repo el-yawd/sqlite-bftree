@@ -1994,6 +1994,14 @@ static int walIndexRecover(Wal *pWal){
   assert( WAL_CKPT_LOCK==WAL_ALL_BUT_WRITE );
   assert( pWal->writeLock );
   iLock = WAL_ALL_BUT_WRITE + pWal->ckptLock;
+#ifndef SQLITE_OMIT_BF_CACHE
+  /* BF's checkpoint holds the CKPT lock across its region step
+  ** (sqlite3WalBfCkptLock) without setting ckptLock, which the read path
+  ** gives a meaning of its own.  Skip that lock here too, or a region step
+  ** that must recover a damaged -shm header asks for the lock it holds, gets
+  ** SQLITE_BUSY every time and ends in SQLITE_PROTOCOL (walsetlk 1.7). */
+  if( pWal->bBfCkptHeld && pWal->ckptLock==0 ) iLock = WAL_ALL_BUT_WRITE + 1;
+#endif
   rc = walLockExclusive(pWal, iLock, WAL_READ_LOCK(0)-iLock);
   if( rc ){
     return rc;

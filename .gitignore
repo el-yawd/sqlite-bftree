@@ -15,3 +15,4 @@ leak-*
 /build-test-stock/
 /build-test-noconc/
 /build-test-memdbg/
+/build-test-o0/

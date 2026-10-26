@@ -214,6 +214,46 @@ was narrowed to stock's condition.
 createFlag==1 may fail; the pager spills and retries with createFlag==2.
 pcache1 marks that allocation benign, and BF now does too.
 
+### Round 6, 2026-10-26: class A, the WAL footprint (72% of what remained)
+
+**An empty region was written on every first checkpoint.**  A checkpoint
+whose log held no record states or KILLs still appended a pages-only region
+segment, i.e. a region commit: extra frames, an extra page, and format 3, for
+a database that never buffered a row.  Pages-only segments serve a reader
+crossing a later log restart, and only along an existing segment chain.  So
+they are now written only when a region already exists; without one, a
+crossing reader rebuilds in full anyway.  A checkpoint of unbuffered rows now
+matches stock frame for frame.
+- wal5: 188 -> 136
+- wal: 93 -> 41
+- walbak: 11 -> 6
+- unixexcl: 2 -> 1
+- walckptnoop: passes
+
+**SQLITE_PROTOCOL after a damaged -shm header (walsetlk 1.7).**  BF's
+checkpoint holds the CKPT lock across its region step.  If that step had to
+recover the wal-index header, recovery asked for every lock this connection
+"did not hold", the CKPT lock included.  It got SQLITE_BUSY from its own lock
+every time and gave up with SQLITE_PROTOCOL.  Stock's checkpoint survives the
+same damage.  Recovery now skips the lock BF holds.  The first attempt set
+`ckptLock` instead, which the read path also interprets: the gate caught it
+losing committed rows in the crash oracles, and it was reverted before
+commit.
+
+**What is left in class A is BF's real footprint:**
+- region pages and the region commit's frames when rows ARE buffered;
+- variable record frames.
+
+One mismatch in it is behavioural and is a stated limit: with a reader on an
+older snapshot, a FULL/RESTART/TRUNCATE checkpoint first appends its region
+commit, which that reader cannot see, and so returns SQLITE_BUSY where
+stock's succeeds (wal5 5.x.8).
+
+**superlock 6.x moved from 1 to 4 errors** with the recovery fix.  This is the
+swap-files-under-a-stale-shm section (see round 5); checkpoints that used to
+stop at SQLITE_BUSY now proceed.  An ordinary cross-connection schema change
+was checked separately and is seen correctly.
+
 ### Round 5, 2026-10-26: locking and file-level scripts
 
 **RESET_DATABASE corrupted (resetdb-620/630).**  VACUUM in reset mode merged
