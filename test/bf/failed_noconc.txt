@@ -36,7 +36,6 @@ wal5.test
 wal64k.test
 wal6.test
 walbak.test
-walckptnoop.test
 walcksum.test
 walhook.test
 walprotocol2.test

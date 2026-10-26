@@ -53,6 +53,7 @@ Getting here took three infrastructure fixes:
 | 2026-10-26 | round 4 (`c91f1223a`): WAL deleted at close when covered, BUSY checkpoint counts, readonly_shm reseed, backup carries every row | **590** | **49** (sharedA still hangs) |
 | 2026-10-26 | round 5 (`51cb14964`): RESET_DATABASE, BUSY_RECOVERY checkpoint, empty-log reseed | **583** | **48** (sharedA still hangs) |
 | 2026-10-26 | last close merges into base pages when the log has un-backfilled frames (`ffb626187`, `522ea2f84`) | **562** | **48** (sharedA still hangs; 329,520 tests, same as before) |
+| 2026-10-26 | rounds 6-7 (`884688827`, `136a95804`): no empty region, recovery CKPT lock, auto-checkpoint rule | **447** | **47** (sharedA still hangs) |
 
 **Exact rowid allocation.**  `OP_NewRowid` took the base B-tree's last cell
 plus a per-root "largest rowid ever buffered", which was monotonic and never
