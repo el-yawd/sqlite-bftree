@@ -22,7 +22,6 @@ pager1.test
 pcache2.test
 pragma.test
 rdonly.test
-resetdb.test
 sharedA.test
 shortread1.test
 stat.test

@@ -51,6 +51,7 @@ Getting here took three infrastructure fixes:
 | 2026-10-25 | exact rowid allocation (`sqlite3BfBtreeExactLastRowid`); BfCache identified by pcache provider, not by inspecting the object | **714** | **63** (+2 hangs) |
 | 2026-10-25 | rounds 2-3 (`6828826d3`, `231631f33`): checkpoint semantics, merge errors propagate, blob I/O, integrity_check, stale catch-up, cacheflush, replay error codes | **679** | **52** (sharedA still hangs; e_walckpt no longer does) |
 | 2026-10-26 | round 4 (`c91f1223a`): WAL deleted at close when covered, BUSY checkpoint counts, readonly_shm reseed, backup carries every row | **590** | **49** (sharedA still hangs) |
+| 2026-10-26 | round 5 (`51cb14964`): RESET_DATABASE, BUSY_RECOVERY checkpoint, empty-log reseed | **583** | **48** (sharedA still hangs) |
 
 **Exact rowid allocation.**  `OP_NewRowid` took the base B-tree's last cell
 plus a per-root "largest rowid ever buffered", which was monotonic and never
@@ -259,7 +260,19 @@ baseline.
   so an exclusive-mode connection keeps serving stale cached pages, and
   expects the stale answer.  BF keeps no leaf pages resident (one pool), so
   it re-reads and returns the current data.
-- **Frame counts:** interrupt2-4.2.  BF's checkpoint adds frames.
+- **Frame counts:** interrupt2-4.2, e_walhook-3.1.2, walrestart, walvfs.  BF's
+  checkpoint adds frames.
+- **Lock order:** walprotocol2-2.3/2.4.  BF write transactions take the WRITE
+  lock before the snapshot (C4c, `sqlite3WalBfWriteLockFirst`), as stock's
+  `SQLITE_ENABLE_SETLK_TIMEOUT` builds do.  So a BEGIN EXCLUSIVE racing
+  another commit gets the newest snapshot instead of SQLITE_BUSY, and waits
+  up to 100 ms for the lock even without a busy handler.  No stale write is
+  possible; the timing is observably different.
+- **Lock level:** cache-2.3.3/2.4.3.  Buffered writes spill no page, so the
+  connection holds RESERVED, not EXCLUSIVE.
+- **Layout and bookkeeping:** stat-2.1 (dbstat page layout) and mutex1
+  (BF allocates its own mutexes).
+- **Out of scope:** concurrent9 uses BEGIN CONCURRENT.
 
 **Not bugs, round 4:**
 - **Frame format:** walcksum and wal-18.  Their Tcl helpers address frames
