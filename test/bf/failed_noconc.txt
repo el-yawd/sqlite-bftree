@@ -40,8 +40,6 @@ walbak.test
 walckptnoop.test
 walcksum.test
 walhook.test
-walmode.test
-walpersist.test
 walprotocol2.test
 walrestart.test
 walro2.test
@@ -49,4 +47,3 @@ walro.test
 walsetlk.test
 wal.test
 walvfs.test
-zerodamage.test
