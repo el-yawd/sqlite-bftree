@@ -481,9 +481,14 @@ static sqlite3_pcache_page *bfCacheFetch(
     }
   }
 
-  /* Step 5: Allocate new page if needed */
+  /* Step 5: Allocate new page if needed.  With createFlag==1 a failure is
+  ** expected and handled -- the pager spills and retries with createFlag==2
+  ** -- so it is a benign malloc failure, exactly as in pcache1Fetch
+  ** (backup_malloc, 2026-10-26). */
   if( !pPage ){
+    if( createFlag==1 ) sqlite3BeginBenignMalloc();
     pPage = bfCacheAllocPage(pCache);
+    if( createFlag==1 ) sqlite3EndBenignMalloc();
     if( !pPage ) return 0;
   }
 

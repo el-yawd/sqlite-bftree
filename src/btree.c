@@ -1173,6 +1173,10 @@ static int btreeMoveto(
 static int bfRegionSeed(BtShared *pBt);   /* C4b, near the checkpoint */
 static int bfRegionCrossGen(Btree*, const BfCrossInfo*, int*, u32*, u32*, int*);
 #endif
+#if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING) \
+    && !defined(SQLITE_OMIT_WAL)
+static int bfCheckpointMaterialize(Btree *p, int bMerge);
+#endif
 static int btreeRestoreCursorPosition(BtCursor *pCur){
   int rc;
   int skipNext = 0;
@@ -7287,6 +7291,30 @@ int sqlite3BtreeBfVacuum(Btree *p, int bAfter){
 ** into pages first; the pager then writes those out with the rest.  Without
 ** this the flush wrote nothing a buffered INSERT had done (cacheflush.test).
 */
+/*
+** sqlite3_backup_step, before it opens its read transaction on the source:
+** the pages it copies must hold every committed row, and BF's committed
+** records live in the log or the region.  The region is no help to a
+** destination that does not read it (rollback mode, :memory:, stock SQLite:
+** walbak-3.1.2), so merge every record into the base b-trees and free the
+** region, as leaving WAL mode does: the copy is then an ordinary database.
+** A writer holding the WRITE lock makes it SQLITE_BUSY, which backup_step
+** returns for the caller to retry, as it does for any lock it cannot get.
+*/
+int sqlite3BtreeBfBackupSource(Btree *p){
+  int rc = SQLITE_OK;
+#if defined(SQLITE_BF_INSERT_BUFFERING) && !defined(SQLITE_OMIT_WAL)
+  sqlite3BtreeEnter(p);
+  if( p->pBt->inTransaction==TRANS_NONE ){
+    rc = bfCheckpointMaterialize(p, 1);
+  }
+  sqlite3BtreeLeave(p);
+#else
+  UNUSED_PARAMETER(p);
+#endif
+  return rc;
+}
+
 int sqlite3BtreeBfCacheFlush(Btree *p){
   int rc;
   sqlite3BtreeEnter(p);
@@ -15099,10 +15127,12 @@ int sqlite3BtreeCheckpoint(Btree *p, int eMode, int *pnLog, int *pnCkpt){
         ** without the region commit -- so skip it and report the log's counts.
         ** (This is also what keeps an auto-checkpoint from turning a COMMIT
         ** that committed into SQLITE_BUSY.) */
-        if( (rc==SQLITE_BUSY || rc==SQLITE_BUSY_SNAPSHOT)
-         && eMode==SQLITE_CHECKPOINT_PASSIVE ){
+        if( rc==SQLITE_BUSY || rc==SQLITE_BUSY_SNAPSHOT ){
+          /* FULL/RESTART/TRUNCATE return SQLITE_BUSY, as stock's do when the
+          ** busy handler gives up, but with the log's real counts: -1 is for
+          ** errors and non-WAL databases (wal5 5.x.6, 2.4.x). */
           sqlite3PagerBfLogCounts(pBt->pPager, pnLog, pnCkpt);
-          rc = SQLITE_OK;
+          if( eMode==SQLITE_CHECKPOINT_PASSIVE ) rc = SQLITE_OK;
           bSkipped = 1;
         }
         sqlite3PagerBfCkptUnlock(pBt->pPager);

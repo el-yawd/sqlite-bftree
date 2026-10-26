@@ -168,6 +168,59 @@ corruption instead.
 allocation failed (triggerA-3: 6 x 40 bytes).  Found with an
 `SQLITE_MEMDEBUG` testfixture (`build-test-memdbg`).
 
+### Round 4, 2026-10-26: the WAL group
+
+**The WAL outlived every close (wal5-1.x.7, walpersist, walmode).**  BF
+forced `SQLITE_FCNTL_PERSIST_WAL` on every connection.  Two consequences:
+- the last close never deleted the log;
+- the application's own setting was overridden.
+
+The reason had been that stock's close-time checkpoint skips record frames.
+Now `sqlite3WalClose` decides per close: it keeps the log only when it may
+hold records that no page or region has.  Concretely, it deletes the log iff
+this connection's last materialise covered it to its end (`iBfCovered`, same
+salts).  Checked: a writer closing last, a reader closing last, and a stale
+reader closing last all reopen with every row.
+
+**BUSY checkpoints reported -1/-1 (wal5 2.4.x, 5.x.6).**  FULL, RESTART and
+TRUNCATE checkpoints that cannot run the region step under a writer return
+SQLITE_BUSY, as stock's do.  They now report the log's real frame and
+backfill counts; -1 is for errors and non-WAL databases.
+
+**readonly_shm readers missed changes (walro2 3.2.1, 4.1.3).**  With an
+unreliable -shm and an empty log, a log truncated back to 0 bytes looks the
+same before and after, while the region in the database file has moved on.
+Stock resets its page cache on every such read transaction.  BF now reseeds
+the record index from the region in exactly that case.  A first version
+also reseeded with a non-empty log; that was wrong (walro2 got worse), and it
+was narrowed to stock's condition.
+
+**Backup lost rows (walbak-3.1.2, 4.x).**
+- *Destination:* its old buffered records replayed over the copied pages.  It
+  now gets VACUUM's treatment: merge and stage the markers when the backup
+  locks it, and drop the cache after the copy commits.
+- *Source:* committed records in the log or the region are in no b-tree page.
+  Each step now merges every record into the base b-trees first (as leaving
+  WAL mode does), so the copy is an ordinary database, readable in rollback
+  mode, in `:memory:` and by stock SQLite.
+- *Record-only commits* write no page, so stock's per-page backup update
+  never saw them.  Staging a record payload now restarts any backup of that
+  pager.
+
+**Benign soft-create page allocation (backup_malloc).**  `bfCacheFetch` with
+createFlag==1 may fail; the pager spills and retries with createFlag==2.
+pcache1 marks that allocation benign, and BF now does too.
+
+**Not bugs, round 4:**
+- **Frame format:** walcksum and wal-18.  Their Tcl helpers address frames
+  at `32 + n*(24+pgsz)`.  BF's record frames are variable-length (C4a), so
+  the offsets they rewrite are not frame boundaries.
+- **Counts:** wal5, wal, wal2, walro, walro2, walbak.  The region adds 3-4
+  database pages and about 3 frames per checkpoint, which changes page,
+  frame and file-size counts.
+- **Lock sequences:** wal2-5.1 and 6.4.10.2 assert the exact xShmLock call
+  sequence.  BF's checkpoint takes CKPT then WRITE for its region step.
+
 **Not bugs: tests that assume the I/O pattern of an unbuffered write.**
 - **Hot-journal copies:** sharedA (hang), malloc-14, exclusive-6.2/6.3.  They
   copy `*-journal` in the middle of a transaction whose INSERT BF buffered.

@@ -4486,6 +4486,10 @@ static int pagerBfHasStaged(Pager *pPager){
 int sqlite3PagerBfStage(Pager *pPager, const u8 *aData, int szPage){
 #ifndef SQLITE_OMIT_WAL
   if( pPager && pagerUseWal(pPager) ){
+    /* A commit of record frames changes the database without writing a page,
+    ** so sqlite3BackupUpdate never sees it: restart any backup reading this
+    ** database, as pager_reset does when the file changes underneath it. */
+    sqlite3BackupRestart(pPager->pBackup);
     return sqlite3WalBfStage(pPager->pWal, aData, szPage);
   }
 #endif

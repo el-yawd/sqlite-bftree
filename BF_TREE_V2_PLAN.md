@@ -4108,3 +4108,20 @@ All fixes from first principles; per-script notes in `test/bf/SQLITE_SUITE.md` "
      - Fix: the same pass drops any leaf holding a dirty record inside one of the ranges.
 - Soak: `mconn_sweep` seeds 1-60, 480 runs, 0 failed.  `SQLITE_BF_AUDIT` clean on seeds 1-8
   (small ring, autocheckpoint 20).
+
+### 2026-10-26 — Claude Opus 5.5 — SQLite suite, round 4: the WAL group
+
+Details in `test/bf/SQLITE_SUITE.md` "Round 4".
+- **WAL no longer forced persistent.**  `sqlite3WalClose` deletes the log iff the last
+  materialise covered it (`iBfCovered`).
+- **BUSY checkpoints report real counts.**
+- **readonly_shm with an empty log reseeds from the region** (stock's own reset condition).
+- **sqlite3_backup:**
+  - the destination is merged and its cache dropped, as for VACUUM;
+  - the source is fully merged per step;
+  - record-only commits restart backups.
+- **Soft-create page allocation is benign**, as in pcache1.
+- **Results:** walpersist and walmode now pass.  walro2 22 -> 4, walbak 26 -> 11,
+  backup_malloc 9 -> 0; everything left in those scripts is counts or format.
+- **Verified:** gate --full 60/60; a hand durability check of close/reopen (writer last,
+  reader last, stale reader last) keeps every row.

@@ -3724,9 +3724,9 @@ static int openDatabase(
   sqlite3_wal_autocheckpoint(db, SQLITE_DEFAULT_WAL_AUTOCHECKPOINT);
 
 #if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
-  /* Phase 2 (WAL) durability: PERSIST_WAL so the WAL survives close and recovery
-  ** replay can restore records a crash caught between commit and
-  ** materialisation.
+  /* Phase 2 (WAL) durability: the WAL must survive close while it holds records
+  ** no page or region has, so recovery replay can restore them.  sqlite3WalClose
+  ** decides that per close (it used to be forced here with PERSIST_WAL).
   **
   ** Auto-checkpoint is deliberately LEFT AT SQLite's default (installed just
   ** above).  It used to be forced off here, which left the WAL growing for the
@@ -3744,8 +3744,8 @@ static int openDatabase(
   ** 1.00 to 2.58 page frames per commit and write ~5x more bytes.  The
   ** record-granular WAL claim is about what a COMMIT emits, which is unchanged;
   ** it is no longer also a claim about total bytes on disk. */
-  { int bfPersist = 1;
-    sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &bfPersist); }
+  /* PERSIST_WAL is no longer forced: sqlite3WalClose keeps the log exactly
+  ** when it may hold records no page or region has (2026-10-26). */
 #endif
 
 opendb_out:

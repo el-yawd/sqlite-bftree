@@ -617,6 +617,12 @@ struct Wal {
   u8 bBfCkptCap;
   u32 iBfCkptCap;
   u32 aBfCkptSalt[2];
+  /* The same point, kept after the checkpoint consumes the cap: every record
+  ** in frames <= iBfCovered of generation aBfCoveredSalt is in the region or a
+  ** page.  sqlite3WalClose deletes the log only when that is the whole log. */
+  u8 bBfCovered;
+  u32 iBfCovered;
+  u32 aBfCoveredSalt[2];
   /* Cross-connection catch-up (2026-10-12).  pBfWal covers every frame <=
   ** iBfIngested of the WAL generation whose salt is aBfSalt.  A connection
   ** that did not run recovery, or that another connection's commits have
@@ -3341,9 +3347,26 @@ int sqlite3WalClose(
         );
 #ifndef SQLITE_OMIT_BF_CACHE
         /* C4b: leaving WAL mode, everything merged and backfilled.  A log
-        ** left behind (BF forces persistent WAL) would make the rollback-mode
-        ** pager reopen it on its next transaction. */
-        if( pWal->bBfNoPersist ) bPersist = 0;
+        ** left behind would make the rollback-mode pager reopen it on its next
+        ** transaction. */
+        if( pWal->bBfNoPersist ){
+          bPersist = 0;
+        }else if( bPersist!=1 && pWal->hdr.mxFrame>0
+               && !(pWal->bBfCovered
+                    && pWal->iBfCovered==pWal->hdr.mxFrame
+                    && memcmp(pWal->aBfCoveredSalt, pWal->hdr.aSalt, 8)==0) ){
+          /* The checkpoint above skips record frames and still counts them
+          ** backfilled, so the log may hold committed records that are in no
+          ** page and not in the region: those past this connection's last
+          ** materialise (another connection committed after it, or crashed),
+          ** or all of them if it never materialised.  Keep the log; the next
+          ** open replays it.  When the close-time BF checkpoint (main.c)
+          ** covered the whole log, nothing is lost by deleting it, as stock
+          ** does.  This replaces forcing SQLITE_FCNTL_PERSIST_WAL on every
+          ** BF connection, which kept every log and overrode the
+          ** application's own setting (wal5-1.x.7, 2026-10-26). */
+          bPersist = 1;
+        }
 #endif
         if( bPersist!=1 ){
           /* Try to delete the WAL file if the checkpoint completed and
@@ -6361,6 +6384,9 @@ void sqlite3WalBfSetCkptCap(Wal *pWal){
   pWal->bBfCkptCap = 1;
   pWal->iBfCkptCap = pWal->hdr.mxFrame;
   memcpy(pWal->aBfCkptSalt, pWal->hdr.aSalt, 8);
+  pWal->bBfCovered = 1;
+  pWal->iBfCovered = pWal->hdr.mxFrame;
+  memcpy(pWal->aBfCoveredSalt, pWal->hdr.aSalt, 8);
 }
 
 static int walBfCatchUp(Wal *pWal){
@@ -6372,7 +6398,7 @@ static int walBfCatchUp(Wal *pWal){
 #ifndef SQLITE_BF_NO_CROSSGEN
   if( memcmp(pWal->aBfSalt, pWal->hdr.aSalt, sizeof(pWal->aBfSalt))!=0
    && pWal->pBfWal && !pWal->bBfNeedSeed && !pWal->bBfPrune && !pWal->bBfCross
-   && pWal->bBfSegKnown ){
+   && pWal->bBfSegKnown && !(pWal->bShmUnreliable && pWal->hdr.mxFrame==0) ){
     /* C4d: a new log generation.  The old one is gone, but every frame of it
     ** past iBfIngested is described by region segments (a restart needs the
     ** log backfilled, and backfill stops at a region commit): fold the index
@@ -6398,7 +6424,16 @@ static int walBfCatchUp(Wal *pWal){
   }else
 #endif
   if( memcmp(pWal->aBfSalt, pWal->hdr.aSalt, sizeof(pWal->aBfSalt))!=0
-   || pWal->iBfIngested>pWal->hdr.mxFrame ){
+   || pWal->iBfIngested>pWal->hdr.mxFrame
+   || (pWal->bShmUnreliable && pWal->hdr.mxFrame==0) ){
+    /* bShmUnreliable with an empty log (readonly_shm, no writable -shm, the
+    ** log shorter than its header): nothing tells this connection what
+    ** changed between its transactions -- a log truncated back to 0 bytes
+    ** looks the same before and after, while the region in the database file
+    ** moved on.  Stock resets its page cache on every such read transaction
+    ** (walBeginShmUnreliable sets *pChanged for exactly this case); this is
+    ** the same for the record index, and the btree layer then rebuilds the
+    ** cache from the region (walro2 3.2.1, 4.1.3). */
     pWal->bBfTouchOk = 0;    /* the frames between are gone: full rebuild */
     pWal->bBfSegKnown = 0;
     pWal->bBfCross = 0;

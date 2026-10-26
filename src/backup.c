@@ -348,8 +348,16 @@ int sqlite3_backup_step(sqlite3_backup *p, int nPage){
     ** before this function exits.
     */
     if( rc==SQLITE_OK && SQLITE_TXN_NONE==sqlite3BtreeTxnState(p->pSrc) ){
-      rc = sqlite3BtreeBeginTrans(p->pSrc, 0, 0);
-      bCloseTrans = 1;
+#ifndef SQLITE_OMIT_BF_CACHE
+      /* BF: committed records still in the source's log are in no page.
+      ** Put them in the region -- database pages -- before copying pages. */
+      rc = sqlite3BtreeBfBackupSource(p->pSrc);
+      if( rc==SQLITE_OK )
+#endif
+      {
+        rc = sqlite3BtreeBeginTrans(p->pSrc, 0, 0);
+        bCloseTrans = 1;
+      }
     }
 
     /* If the destination database has not yet been locked (i.e. if this
@@ -368,6 +376,12 @@ int sqlite3_backup_step(sqlite3_backup *p, int nPage){
                                                 (int*)&p->iDestSchema)) 
     ){
       p->bDestLocked = 1;
+#ifndef SQLITE_OMIT_BF_CACHE
+      /* BF: every destination page is about to be replaced, as by VACUUM.
+      ** Merge its buffered records and stage their markers now, so none of
+      ** its old record ops replays over the copied pages (walbak-4). */
+      rc = sqlite3BtreeBfVacuum(p->pDest, 0);
+#endif
     }
 
     /* Do not allow backup if the destination database is in WAL mode
@@ -536,6 +550,9 @@ int sqlite3_backup_step(sqlite3_backup *p, int nPage){
          && SQLITE_OK==(rc = sqlite3BtreeCommitPhaseTwo(p->pDest, 0))
         ){
           rc = SQLITE_DONE;
+#ifndef SQLITE_OMIT_BF_CACHE
+          (void)sqlite3BtreeBfVacuum(p->pDest, 1);   /* drop the old cache */
+#endif
         }
       }
     }
