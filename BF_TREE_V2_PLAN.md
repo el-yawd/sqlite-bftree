@@ -4192,3 +4192,17 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
     hangs never pass this way.
   - Suite: 447 -> 42 errors (11 scripts); every remaining failure is listed with its
     reason in SQLITE_SUITE.md.
+
+### 2026-10-26 (cont.) — Claude Opus 5.5 — walprotocol2 under ASan; suite at 36 / 10
+
+- **walprotocol2's teardown crash is not a BF memory bug.**  An ASan testfixture
+  (`build-asan/`, throwaway) showed it once tclsqlite's `Tcl_Alloc`/`Tcl_Free` went
+  through malloc (Tcl's own allocator hides the free).
+  - Chain: under lock-first, 2.2's `BEGIN EXCLUSIVE` succeeds and its transaction stays
+    open, so 2.4 never takes the write lock and the test's lock callback stays armed.
+  - `db2 close`'s last-close checkpoint then takes the lock, the callback runs
+    `db2 eval` on the closing handle, and tclsqlite frees it mid-close.
+  - Nothing reported in `sqlite3.c`.  Details in SQLITE_SUITE.md.
+- **Suite: 36 errors in 10 scripts** (329,514 tests; was 42 / 11): dbstatus is clean after
+  its re-record under testrunner.  superlock shows 5 (4.1 and file-swap 6.x), down from
+  10 in the previous run with no code change, i.e. part of it is lock timing.

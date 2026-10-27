@@ -69,11 +69,11 @@ tests should check BF's behaviour rather than keep failing.  The mechanism:
 
 | script | why | counted as |
 |---|---|---|
-| superlock (10) | file-swap section (round 5); excluded from the deviations | open |
+| superlock (5 on 2026-10-26: 4.1, 6.7, 6.8, 6.14, 6.15; 10 in the run before, the rest lock-timing) | file-swap section (round 5); excluded from the deviations | open |
 | walcksum (16) | class B: the fixed-frame helper raises Tcl errors on BF's shorter log | Error: |
 | tkt3457 (5), pager1 (2), io (1), exclusive (1) | class F: copying or renaming a journal BF never created | Error: |
 | exclusive2 (3) | class F: with the file overwritten under an exclusive lock, BF (no resident leaf pages) reads the damage at once; stock notices only at 2.8 | Error: |
-| walprotocol2 (crash at teardown) | class D knock-on: under lock-first the test's lock callback stays armed, then fires during close and the Tcl harness touches a handle being freed (in `delDatabaseRef`, not BF code; an ASan run would settle it) | crash |
+| walprotocol2 (crash at teardown) | class D knock-on, settled by ASan on 2026-10-26: 2.2's `BEGIN EXCLUSIVE` succeeds under lock-first and leaves its transaction open, so 2.4's `BEGIN` never takes the write lock and the test's callback (`db2 eval {INSERT ...}`) stays armed; `db2 close`'s last-close checkpoint takes the write lock, the callback evaluates `db2` while it is being closed, and tclsqlite frees the handle mid-close (heap-use-after-free in `delDatabaseRef`, freed by `dbEvalFinalize`).  ASan reports nothing in `sqlite3.c` (testfixture built with `-fsanitize=address`, tclsqlite's `Tcl_Alloc`/`Tcl_Free` routed to malloc/free, since Tcl's own allocator hides the free from ASan); closing `db` and `db2` explicitly in the other order runs clean | crash |
 | concurrent9 (1) | out of scope, BEGIN CONCURRENT (SQLITE_PROTOCOL) | open |
 | sharedA | hot-journal wait (hangs; killed by the watchdog) | hang |
 
@@ -88,6 +88,7 @@ tests should check BF's behaviour rather than keep failing.  The mechanism:
 | 2026-10-26 | round 5 (`51cb14964`): RESET_DATABASE, BUSY_RECOVERY checkpoint, empty-log reseed | **583** | **48** (sharedA still hangs) |
 | 2026-10-26 | last close merges into base pages when the log has un-backfilled frames (`ffb626187`, `522ea2f84`) | **562** | **48** (sharedA still hangs; 329,520 tests, same as before) |
 | 2026-10-26 | rounds 6-7 (`884688827`, `136a95804`): no empty region, recovery CKPT lock, auto-checkpoint rule | **447** | **47** (sharedA still hangs) |
+| 2026-10-26 | documented deviations checked by exact value (`65dbbacb2`, 415 entries; dbstatus re-recorded under testrunner) | **36** | **10** (329,514 tests; sharedA still hangs) |
 
 **Exact rowid allocation.**  `OP_NewRowid` took the base B-tree's last cell
 plus a per-root "largest rowid ever buffered", which was monotonic and never
