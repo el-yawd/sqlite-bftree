@@ -6,16 +6,14 @@
 #   A: WAL/database footprint: the region (pages, its checkpoint commit) and variable-size record frames change page, frame and byte counts
 #   B: WAL frame format: the test walks fixed-size frames, BF record frames are variable-length (C4a)
 #   C: memory/statistics accounting: the ring is allocated at open, BF keeps its own counters and mutexes
-#   D: lock order/level: write transactions take the WRITE lock before the snapshot (as SETLK_TIMEOUT builds do); buffered writes do not escalate
+#   D: (retired 2026-10-30: lock-first and buffered rollback-journal writes are gone from the thesis build)
 #   E: file format version 3 while a region exists
-#   F: I/O pattern of an unbuffered write: journal copies, freelist timing, page-cache residency
+#   F: page-cache residency: BF keeps no table leaf resident (one pool), so the test's page counts and stale-cache answers differ
 #   G: page layout: corruption written at a fixed byte offset hits different content
 #   H: out of thesis scope: BEGIN CONCURRENT
 #   L: stated limit: the region step needs the WRITE lock and adds frames, so a checkpoint makes no progress under a writer and a FULL+ checkpoint returns BUSY under an older reader
-#   W: lock-first timing: BF waits up to 100 ms for the WRITE lock itself, not through the busy handler's timeout
+#   W: (retired 2026-10-30: without BEGIN CONCURRENT, only the busy handler waits for the WRITE lock)
 
-set ::bf_deviation(busy2-1.1.3) {0 1 W}
-set ::bf_deviation(busy2-1.2.3) {0 1 W}
 set ::bf_deviation(busy2-2.1.2) {{1 {0 7 3}} {1 {0 4 3}} A}
 set ::bf_deviation(busy2-2.1.3) {{1 {1 7 3}} {1 {1 4 3}} A}
 set ::bf_deviation(busy2-2.1.4) {{1 {0 7 3}} {1 {0 4 3}} A}
@@ -24,16 +22,9 @@ set ::bf_deviation(busy2-2.2.2) {{1 {0 7 3}} {1 {0 4 3}} A}
 set ::bf_deviation(busy2-2.2.3) {{1 {1 7 3}} {1 {1 4 3}} A}
 set ::bf_deviation(busy2-2.2.4) {{1 {0 7 3}} {1 {0 4 3}} A}
 set ::bf_deviation(busy2-2.2.5) {{1 {1 7 3}} {1 {1 4 3}} A}
-set ::bf_deviation(cache-1.2) {1 2 D}
-set ::bf_deviation(cache-2.3.2) {1 2 D}
-set ::bf_deviation(cache-2.3.3) {{main reserved temp closed} {main exclusive temp closed} D}
-set ::bf_deviation(cache-2.3.4) {1 2 D}
-set ::bf_deviation(cache-2.3.6) {0 1 D}
-set ::bf_deviation(cache-2.3.8) {0 1 D}
-set ::bf_deviation(cache-2.4.2) {1 2 D}
-set ::bf_deviation(cache-2.4.3) {{main reserved temp closed} {main exclusive temp closed} D}
-set ::bf_deviation(cache-2.4.4) {1 2 D}
-set ::bf_deviation(cacheflush-1.3.2) {{1 2 3 4 5 6 7 8 a b c d i ii} {1 2 3 4 5 6 a b c d i ii} F}
+set ::bf_deviation(cache-1.2) {1 2 F}
+set ::bf_deviation(cache-2.3.6) {0 1 F}
+set ::bf_deviation(cache-2.3.8) {0 1 F}
 set ::bf_deviation(concurrent9-1.4) {{1 2 3 a b} {1 2 3 a b c} H}
 set ::bf_deviation(concurrent9-2.1) {{wal 254} {wal 255} H}
 set ::bf_deviation(concurrent9-2.4.2) {0 1 H}
@@ -77,13 +68,11 @@ set ::bf_deviation(e_walckpt-3.truncate.1.14) {{} {1 2 3 4 5 6} L}
 set ::bf_deviation(e_walckpt-6.2) {3240 4224 A}
 set ::bf_deviation(e_walckpt-6.4) {{7 3} {4 3} A}
 set ::bf_deviation(e_walhook-3.1.2) {{main 1} {main 2} A}
-set ::bf_deviation(exclusive-6.3) {{exclusive Eden 1955 Macmillan 1957 Douglas-Home 1963 Wilson 1964} {exclusive Eden 1955} F}
 set ::bf_deviation(exclusive2-1.9) {0 1 F}
 set ::bf_deviation(incrblob2-7.1) {0 1 C}
 set ::bf_deviation(incrblob2-7.2) {0 1 C}
 set ::bf_deviation(incrblob2-7.4) {0 1 C}
 set ::bf_deviation(interrupt2-4.2) {0 1 A}
-set ::bf_deviation(io-4.2.1) {0 1 F}
 set ::bf_deviation(memdb1-830) {{0 {0 4 4}} {1 {database disk image is malformed}} E}
 set ::bf_deviation(memsubsys1-2.3) {4112 1024 C}
 set ::bf_deviation(memsubsys1-2.4) {0 20 C}
@@ -115,81 +104,10 @@ set ::bf_deviation(pager1-7.1.7.2) {{-1 160} {-1 2128} A}
 set ::bf_deviation(pcache2-1.2) {0 2 C}
 set ::bf_deviation(pcache2-1.3) {0 4 C}
 set ::bf_deviation(pcache2-1.4) {{0 0 0} {0 13 13} C}
-set ::bf_deviation(pragma-22.2) {{{*** in database main ***
-Tree 2 page 15 cell 34: Rowid 85 out of order
-Tree 2 page 15 cell 33: Rowid 85 out of order
-Tree 2 page 15 cell 32: Rowid 85 out of order
-Tree 2 page 15 cell 31: Rowid 85 out of order
-Tree 2 page 15 cell 30: Rowid 85 out of order
-Tree 2 page 15 cell 29: Rowid 85 out of order
-Tree 2 page 15 cell 28: Rowid 85 out of order
-Tree 2 page 15 cell 27: Rowid 85 out of order
-Tree 2 page 15 cell 26: Rowid 85 out of order
-Tree 2 page 15 cell 25: Rowid 479 out of order
-Multiple uses for byte 674 of page 15} {database disk image is malformed}} {/{\*\*\* in database main \*\*\*
-Multiple uses for byte 672 of page 15}.*/} G}
-set ::bf_deviation(pragma-22.3.1) {{{*** in database aux ***
-Tree 2 page 15 cell 34: Rowid 85 out of order
-Tree 2 page 15 cell 33: Rowid 85 out of order
-Tree 2 page 15 cell 32: Rowid 85 out of order
-Tree 2 page 15 cell 31: Rowid 85 out of order
-Tree 2 page 15 cell 30: Rowid 85 out of order
-Tree 2 page 15 cell 29: Rowid 85 out of order
-Tree 2 page 15 cell 28: Rowid 85 out of order
-Tree 2 page 15 cell 27: Rowid 85 out of order
-Tree 2 page 15 cell 26: Rowid 85 out of order
-Tree 2 page 15 cell 25: Rowid 479 out of order
-Multiple uses for byte 674 of page 15} {database disk image is malformed}} {/{\*\*\* in database aux \*\*\*
-Multiple uses for byte 672 of page 15}.*/} G}
-set ::bf_deviation(pragma-22.3.3) {{{*** in database aux ***
-Tree 2 page 15 cell 34: Rowid 85 out of order
-Tree 2 page 15 cell 33: Rowid 85 out of order
-Tree 2 page 15 cell 32: Rowid 85 out of order
-Tree 2 page 15 cell 31: Rowid 85 out of order
-Tree 2 page 15 cell 30: Rowid 85 out of order
-Tree 2 page 15 cell 29: Rowid 85 out of order
-Tree 2 page 15 cell 28: Rowid 85 out of order
-Tree 2 page 15 cell 27: Rowid 85 out of order
-Tree 2 page 15 cell 26: Rowid 85 out of order
-Tree 2 page 15 cell 25: Rowid 479 out of order
-Multiple uses for byte 674 of page 15} {database disk image is malformed}} {/{\*\*\* in database aux \*\*\*
-Multiple uses for byte 672 of page 15}.*/} G}
-set ::bf_deviation(pragma-22.4.1) {{{*** in database main ***
-Tree 2 page 15 cell 34: Rowid 85 out of order
-Tree 2 page 15 cell 33: Rowid 85 out of order
-Tree 2 page 15 cell 32: Rowid 85 out of order
-Tree 2 page 15 cell 31: Rowid 85 out of order
-Tree 2 page 15 cell 30: Rowid 85 out of order
-Tree 2 page 15 cell 29: Rowid 85 out of order
-Tree 2 page 15 cell 28: Rowid 85 out of order
-Tree 2 page 15 cell 27: Rowid 85 out of order
-Tree 2 page 15 cell 26: Rowid 85 out of order
-Tree 2 page 15 cell 25: Rowid 479 out of order
-Multiple uses for byte 674 of page 15} {database disk image is malformed}} {/{\*\*\* in database main \*\*\*
-Multiple uses for byte 672 of page 15}.*/} G}
-set ::bf_deviation(pragma-22.4.2) {{{*** in database main ***
-Tree 2 page 15 cell 34: Rowid 85 out of order
-Tree 2 page 15 cell 33: Rowid 85 out of order
-Tree 2 page 15 cell 32: Rowid 85 out of order
-Tree 2 page 15 cell 31: Rowid 85 out of order
-Tree 2 page 15 cell 30: Rowid 85 out of order
-Tree 2 page 15 cell 29: Rowid 85 out of order
-Tree 2 page 15 cell 28: Rowid 85 out of order
-Tree 2 page 15 cell 27: Rowid 85 out of order
-Tree 2 page 15 cell 26: Rowid 85 out of order
-Tree 2 page 15 cell 25: Rowid 479 out of order
-Multiple uses for byte 674 of page 15} {database disk image is malformed}} {/{\*\*\* in database main \*\*\*
-Multiple uses for byte 672 of page 15}.*/} G}
 set ::bf_deviation(rdonly-1.3.1) {0 1 E}
 set ::bf_deviation(rdonly-1.4) {{0 {}} {1 {attempt to write a readonly database}} E}
 set ::bf_deviation(rdonly-1.5) {{0 {1 2 2}} {0 {1 2}} E}
 set ::bf_deviation(rdonly-1.6) {{0 {}} {1 {attempt to write a readonly database}} E}
-set ::bf_deviation(shortread1-1.2) {0 11 F}
-set ::bf_deviation(stat-2.1) {{sqlite_autoindex_t3_1 / 3 internal 3 368 623 125 sqlite_autoindex_t3_1 /000/ 8 leaf 8 946 46 123 sqlite_autoindex_t3_1 /001/ 9 leaf 8 988 2 131 sqlite_autoindex_t3_1 /002/ 14 leaf 7 857 137 132 sqlite_autoindex_t3_1 /003/ 18 leaf 6 739 257 129 t3 / 2 internal 15 0 907 0 t3 /000/ 4 leaf 2 678 328 340 t3 /001/ 5 leaf 2 682 324 342 t3 /002/ 6 leaf 2 682 324 342 t3 /003/ 7 leaf 2 690 316 346 t3 /004/ 10 leaf 2 682 324 342 t3 /005/ 11 leaf 2 690 316 346 t3 /006/ 12 leaf 2 698 308 350 t3 /007/ 13 leaf 2 706 300 354 t3 /008/ 15 leaf 2 682 324 342 t3 /009/ 16 leaf 2 690 316 346 t3 /00a/ 17 leaf 2 698 308 350 t3 /00b/ 19 leaf 2 706 300 354 t3 /00c/ 20 leaf 2 714 292 358 t3 /00d/ 21 leaf 2 722 284 362 t3 /00e/ 22 leaf 2 730 276 366 t3 /00f/ 23 leaf 2 738 268 370} {sqlite_autoindex_t3_1 / 3 internal 3 368 623 125 sqlite_autoindex_t3_1 /000/ 8 leaf 8 946 46 123 sqlite_autoindex_t3_1 /001/ 9 leaf 8 988 2 131 sqlite_autoindex_t3_1 /002/ 15 leaf 7 857 137 132 sqlite_autoindex_t3_1 /003/ 20 leaf 6 739 257 129 t3 / 2 internal 15 0 907 0 t3 /000/ 4 leaf 2 678 328 340 t3 /001/ 5 leaf 2 682 324 342 t3 /002/ 6 leaf 2 682 324 342 t3 /003/ 7 leaf 2 690 316 346 t3 /004/ 10 leaf 2 682 324 342 t3 /005/ 11 leaf 2 690 316 346 t3 /006/ 12 leaf 2 698 308 350 t3 /007/ 13 leaf 2 706 300 354 t3 /008/ 14 leaf 2 682 324 342 t3 /009/ 16 leaf 2 690 316 346 t3 /00a/ 17 leaf 2 698 308 350 t3 /00b/ 18 leaf 2 706 300 354 t3 /00c/ 19 leaf 2 714 292 358 t3 /00d/ 21 leaf 2 722 284 362 t3 /00e/ 22 leaf 2 730 276 366 t3 /00f/ 23 leaf 2 738 268 370} C}
-set ::bf_deviation(stmt-1.6.1) {1 2 C}
-set ::bf_deviation(stmt-2.1) {1 2 C}
-set ::bf_deviation(stmt-2.2) {1 2 C}
-set ::bf_deviation(stmt-2.3) {1 2 C}
 set ::bf_deviation(sync2-1.9) {{2 0 6 6} {2 0 3 3} A}
 set ::bf_deviation(unixexcl-3.2.7) {{0 12 12} {0 7 7} A}
 set ::bf_deviation(wal-10.1.12) {{0 {0 10 7}} {0 {0 7 7}} A}
@@ -233,8 +151,7 @@ set ::bf_deviation(wal-18.1.2) {{0 0 1 2 3 4 5 6 ok} {0 0 1 2 ok} B}
 set ::bf_deviation(wal-18.1.3) {{0 0 1 2 3 4 5 6 ok} {0 0 1 2 ok} B}
 set ::bf_deviation(wal-18.1.4) {{0 0 1 2 3 4 5 6 ok} {0 0 1 2 3 4 ok} B}
 set ::bf_deviation(wal-18.1.5) {{0 0 1 2 3 4 5 6 ok} {0 0 1 2 3 4 ok} B}
-set ::bf_deviation(wal2-5.1) {{{1 1 lock exclusive} {0 1 lock exclusive} {2 1 lock exclusive} {4 1 lock exclusive} {4 1 unlock exclusive} {5 1 lock exclusive} {5 1 unlock exclusive} {6 1 lock exclusive} {6 1 unlock exclusive} {7 1 lock exclusive} {7 1 unlock exclusive} {2 1 unlock exclusive} {4 1 lock shared} {0 1 unlock exclusive} {4 1 unlock shared} {1 1 unlock exclusive} {1 1 lock exclusive} {3 1 lock exclusive} {3 1 unlock exclusive} {1 1 unlock exclusive}} {{1 1 lock exclusive} {0 1 lock exclusive} {2 1 lock exclusive} {4 1 lock exclusive} {4 1 unlock exclusive} {5 1 lock exclusive} {5 1 unlock exclusive} {6 1 lock exclusive} {6 1 unlock exclusive} {7 1 lock exclusive} {7 1 unlock exclusive} {2 1 unlock exclusive} {0 1 unlock exclusive} {3 1 lock exclusive} {3 1 unlock exclusive} {1 1 unlock exclusive}} A}
-set ::bf_deviation(wal2-6.4.10.2) {{{0 1 lock exclusive} {4 1 lock shared} {0 1 unlock exclusive} {4 1 unlock shared}} {{4 1 lock shared} {0 1 lock exclusive} {0 1 unlock exclusive} {4 1 unlock shared}} A}
+set ::bf_deviation(wal2-5.1) {{{1 1 lock exclusive} {0 1 lock exclusive} {2 1 lock exclusive} {4 1 lock exclusive} {4 1 unlock exclusive} {5 1 lock exclusive} {5 1 unlock exclusive} {6 1 lock exclusive} {6 1 unlock exclusive} {7 1 lock exclusive} {7 1 unlock exclusive} {2 1 unlock exclusive} {0 1 unlock exclusive} {4 1 lock shared} {0 1 lock exclusive} {0 1 unlock exclusive} {4 1 unlock shared} {1 1 unlock exclusive} {1 1 lock exclusive} {3 1 lock exclusive} {3 1 unlock exclusive} {1 1 unlock exclusive}} {{1 1 lock exclusive} {0 1 lock exclusive} {2 1 lock exclusive} {4 1 lock exclusive} {4 1 unlock exclusive} {5 1 lock exclusive} {5 1 unlock exclusive} {6 1 lock exclusive} {6 1 unlock exclusive} {7 1 lock exclusive} {7 1 unlock exclusive} {2 1 unlock exclusive} {0 1 unlock exclusive} {3 1 lock exclusive} {3 1 unlock exclusive} {1 1 unlock exclusive}} A}
 set ::bf_deviation(wal2-6.5.3) {{0 5 5} {0 2 2} A}
 set ::bf_deviation(wal2-10.1.3) {3007041 3007000 A}
 set ::bf_deviation(wal2-10.2.2) {3007041 3007000 A}
@@ -467,10 +384,6 @@ set ::bf_deviation(walhook-2.6) {{9216 6384} {6144 7368} A}
 set ::bf_deviation(walhook-2.7) {{9216 7496} {6144 9464} A}
 set ::bf_deviation(walhook-2.8) {{12288 10760} {8192 11560} A}
 set ::bf_deviation(walhook-2.9) {{12288 10760} {8192 11560} A}
-set ::bf_deviation(walprotocol2-2.2) {{0 {}} {1 {database is locked}} D}
-set ::bf_deviation(walprotocol2-2.3) {SQLITE_OK SQLITE_BUSY D}
-set ::bf_deviation(walprotocol2-2.4) {{1 {cannot start a transaction within a transaction}} {0 {}} D}
-set ::bf_deviation(walprotocol2-2.5) {{z y} {z y x} D}
 set ::bf_deviation(walrestart-1.0) {{wal 0 53 53} {wal 0 49 49} A}
 set ::bf_deviation(walrestart-1.1) {{0 50 50} {0 45 45} A}
 set ::bf_deviation(walrestart-1.2) {{0 50 0} {0 45 0} A}
@@ -481,10 +394,6 @@ set ::bf_deviation(walro2-1-1024.3.3.0) {{2440 65536} {4224 65536} A}
 set ::bf_deviation(walro2-1-1024.3.3.2) {{4352 65536} {4224 65536} A}
 set ::bf_deviation(walro2-2-1024.3.3.0) {{2440 65536} {4224 65536} A}
 set ::bf_deviation(walro2-2-1024.3.3.2) {{4352 65536} {4224 65536} A}
-set ::bf_deviation(walsetlk-2.1.3) {0 1 W}
-set ::bf_deviation(walsetlk-2.1.6) {0 1 W}
-set ::bf_deviation(walsetlk-2.2.3) {0 1 W}
-set ::bf_deviation(walsetlk-2.2.6) {0 1 W}
 set ::bf_deviation(walvfs-1.0) {{wal 0 8 8} {wal 0 5 5} A}
 set ::bf_deviation(walvfs-1.2) {{0 6 6} {0 4 4} A}
 set ::bf_deviation(walvfs-5.3) {{25 100 100 100} {24 100 100 100} A}

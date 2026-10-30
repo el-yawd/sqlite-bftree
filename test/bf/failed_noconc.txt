@@ -1,10 +1,4 @@
 concurrent9.test
-exclusive.test
 exclusive2.test
-io.test
-pager1.test
-sharedA.test
 superlock.test
-tkt3457.test
 walcksum.test
-walprotocol2.test

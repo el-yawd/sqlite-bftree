@@ -4012,10 +4012,14 @@ static SQLITE_NOINLINE int btreeBeginTrans(
   if( pBt->nPage==0 ) pBt->btsFlags |= BTS_INITIALLY_EMPTY;
   do {
     sqlite3PagerWalDb(pPager, p->db);
-#ifndef SQLITE_OMIT_BF_CACHE
+#if !defined(SQLITE_OMIT_BF_CACHE) && !defined(SQLITE_OMIT_CONCURRENT)
     /* C4c: a non-CONCURRENT write transaction takes the WRITE lock before its
     ** snapshot, so pending group commits cannot keep it out
-    ** (sqlite3WalBfWriteLockFirst). */
+    ** (sqlite3WalBfWriteLockFirst).  Only with BEGIN CONCURRENT compiled in:
+    ** without it no commit defers its fsync (pager.c arms the group sync off),
+    ** so there is nothing pending to publish, and stock's order -- snapshot,
+    ** then WRITE, SQLITE_BUSY_SNAPSHOT if a commit came between -- is kept
+    ** (walprotocol2 2.2-2.5). */
     if( wrflag && !bConcurrent && pBt->pPage1==0
      && pBt->inTransaction==TRANS_NONE ){
       rc = sqlite3PagerBfWriteLockFirst(pPager);
@@ -7365,8 +7369,15 @@ static int btreeBfServeFromCache(BtCursor *pCur, Pgno chldPg, i64 intKey,
   int n;
 
   /* One scratch buffer per cursor, sized once to the max record class and
-  ** reused across serves (BF records never exceed BF_MAX_MINI_PAGE). */
-  if( sqlite3BfBtreeScratchGet(pCur) ) return SQLITE_NOTFOUND;
+  ** reused across serves (BF records never exceed BF_MAX_MINI_PAGE).
+  ** An allocation failure is benign: the caller reads the leaf instead. */
+  if( pCur->nBfScratch<(int)BF_MAX_MINI_PAGE ){
+    int rcS;
+    sqlite3BeginBenignMalloc();
+    rcS = sqlite3BfBtreeScratchGet(pCur);
+    sqlite3EndBenignMalloc();
+    if( rcS ) return SQLITE_NOTFOUND;
+  }
 
   /* Single mini-page lookup + search, copying straight into the scratch.  The
   ** cursor is not touched until this succeeds, so a miss leaves no flags to
@@ -11838,7 +11849,7 @@ int sqlite3BtreeInsert(
        && (flags & (BTREE_SAVEPOSITION|BTREE_PREFORMAT|BTREE_APPEND))==0
        && pX->pData!=0 && pX->nData>0 && pX->nData<=(int)BF_MAX_MINI_PAGE
        && pX->nZero==0
-       && btreeGetBfCache(pCur->pBt)!=0
+       && bfWriteBufferOk(pCur->pBt)
       ){
         pCur->bfBlindHit = 0;
         pCur->bfBlindSeek = 1;
@@ -11890,7 +11901,7 @@ int sqlite3BtreeInsert(
      && (flags & (BTREE_SAVEPOSITION|BTREE_PREFORMAT))==0
      && pX->pData!=0 && pX->nData>0 && pX->nData<=(int)BF_MAX_MINI_PAGE
      && pX->nZero==0
-     && btreeGetBfCache(pCur->pBt)!=0
+     && bfWriteBufferOk(pCur->pBt)
     ){
       int bfrc;
       int wasOnMini = pCur->bfOnMini;
@@ -12128,7 +12139,7 @@ int sqlite3BtreeInsert(
    && (flags & (BTREE_SAVEPOSITION|BTREE_PREFORMAT))==0
    && pX->pData!=0 && pX->nData>0 && pX->nData<=(int)BF_MAX_MINI_PAGE
    && pX->nZero==0
-   && btreeGetBfCache(pCur->pBt)!=0
+   && bfWriteBufferOk(pCur->pBt)
   ){
     u8 keyBuf[8];
     int bfrc;
@@ -12543,7 +12554,7 @@ int sqlite3BtreeDelete(BtCursor *pCur, u8 flags){
 # if !defined(SQLITE_BF_NO_WRITEBACK_DELETE)
   bfWB = pCur->curIntKey && pCur->pgnoRoot>1
       && (flags & (BTREE_SAVEPOSITION|BTREE_AUXDELETE))==0
-      && btreeGetBfCache(pCur->pBt)!=0;
+      && bfWriteBufferOk(pCur->pBt);
 # else
   bfWB = 0;
 # endif

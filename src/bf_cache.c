@@ -650,7 +650,8 @@ static void bfCacheRekey(
 */
 /*
 ** D3b known-leaf bitmap (bf_cache.h, BfCache.aLeafBit).  Set grows the map and
-** silently does nothing on OOM: a missing bit only costs a leaf read.
+** silently does nothing on OOM: a missing bit only costs a leaf read, so the
+** allocation is benign (malloc.test's fault injection checks this).
 */
 void sqlite3BfLeafBitSet(BfCache *pBf, u32 pgno){
   u32 iByte = pgno>>3;
@@ -658,7 +659,9 @@ void sqlite3BfLeafBitSet(BfCache *pBf, u32 pgno){
     u32 nNew = pBf->nLeafBit ? pBf->nLeafBit : 1024;
     u8 *aNew;
     while( nNew<=iByte ) nNew *= 2;
+    sqlite3BeginBenignMalloc();
     aNew = (u8*)sqlite3_realloc64(pBf->aLeafBit, nNew);
+    sqlite3EndBenignMalloc();
     if( aNew==0 ) return;
     memset(&aNew[pBf->nLeafBit], 0, nNew - pBf->nLeafBit);
     pBf->aLeafBit = aNew;

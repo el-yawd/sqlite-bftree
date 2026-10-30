@@ -95,6 +95,20 @@ static BfCache *btreeGetBfCache(BtShared *pBt){
 }
 
 /*
+** True when a write may be buffered in the record cache instead of reaching
+** its base page.  Only in WAL mode: there a commit persists records as record
+** frames.  A rollback-journal commit flushes every buffered record into base
+** pages anyway (sqlite3BtreeCommitPhaseOne), so buffering would only move the
+** same page writes -- and the journal they create -- to COMMIT, which breaks
+** what that mode promises about the journal mid-transaction (hot-journal
+** recovery copies it; tkt3457, pager1-33, io-4.2, exclusive-6, sharedA).
+** Reads keep the record cache in every mode.
+*/
+static int bfWriteBufferOk(BtShared *pBt){
+  return btreeGetBfCache(pBt)!=0 && sqlite3PagerIsWal(pBt->pPager);
+}
+
+/*
 ** Encode a rowid as an 8-byte big-endian key (same encoding used across
 ** all BF record operations so lookups and writes are consistent).
 */

@@ -4206,3 +4206,31 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
 - **Suite: 36 errors in 10 scripts** (329,514 tests; was 42 / 11): dbstatus is clean after
   its re-record under testrunner.  superlock shows 5 (4.1 and file-swap 6.x), down from
   10 in the previous run with no code change, i.e. part of it is lock timing.
+
+### 2026-10-30 — Claude Opus 5.5 — SQLite suite, round 8: 36 / 10 -> 25 / 4, no hang
+
+- **Write buffering only in WAL mode** (`bfWriteBufferOk`, `src/bf_btree.c`).  This gates
+  insert, blind insert, update and write-back delete.
+  - Why: a rollback-journal commit already flushed every buffered record into base pages, so
+    buffering there only moved the page writes and their journal to COMMIT.
+  - That broke the mid-transaction journal tests: tkt3457, pager1-33, io-4.2.2, exclusive-6.2,
+    and sharedA's hang.
+  - Reads keep the record cache in every mode.  All benchmark configs are WAL; the harness
+    loader (`journal_mode=off`) now writes through.
+- **Benign hint allocations:** `sqlite3BfLeafBitSet` and the descent-shortcut scratch
+  (`btreeBfServeFromCache`) swallow NOMEM by design.  They are now bracketed with
+  BeginBenignMalloc (malloc-6, malloc-26; found with a gdb breakpoint on `sqlite3Fault`).
+- **Without BEGIN CONCURRENT, stock's WRITE-lock behaviour.**  Both mechanisms below exist only
+  for group commit, which `SQLITE_OMIT_CONCURRENT` never arms:
+  - C4c lock-first (`btree.c`) is now compiled only with concurrency.  It caused the
+    walprotocol2 teardown crash and the class D/W deviations.
+  - `walWriteLock`'s 100 ms in-process wait is likewise compiled only with concurrency.  busy2
+    waited 3.0 s on a 1 s busy timeout; it now waits 1.005 s.
+- **Deviations:** 31 entries pruned because they now pass natively (384 left).  wal2-5.1 was
+  re-recorded (the region step's CKPT then WRITE), cache-1.2/2.3.6/2.3.8 were reclassified D->F
+  (residency), and classes D and W are retired.
+- **Suite: 25 errors in 4 scripts** (329,523 tests, 39 s, no hang).
+  - Left: walcksum (16, frame format, Tcl errors), superlock (5, file swap, excluded),
+    exclusive2 2.4/2.6/2.7 (3, residency: BF reports the zeroed file as malformed instead of
+    serving stale cache), concurrent9 (out of scope).
+  - gate --full 60/60 after each change.

@@ -60,22 +60,23 @@ tests should check BF's behaviour rather than keep failing.  The mechanism:
 - Generated from a recording run (`BF_DEV_RECORD=file` makes each failing
   do_test append `{name result expected}`).  Only reviewed classes are
   included: 415 entries in classes A-H plus L (stated limit) and W
-  (lock-first timing), one script at a time.  superlock is deliberately left
-  out: its file-swap section may hide a real bug.
+  (lock-first timing), one script at a time.  Round 8 (2026-10-30) pruned
+  31 that now pass natively and retired D and W: 384 entries.  superlock is
+  deliberately left out: its file-swap section may hide a real bug.
 - dbstatus's schema-memory figures differ between standalone and testrunner,
   so they are recorded under testrunner, the official runner.
 
-### What still fails with the deviations in place (2026-10-26)
+### What still fails with the deviations in place (2026-10-30)
 
 | script | why | counted as |
 |---|---|---|
-| superlock (5 on 2026-10-26: 4.1, 6.7, 6.8, 6.14, 6.15; 10 in the run before, the rest lock-timing) | file-swap section (round 5); excluded from the deviations | open |
-| walcksum (16) | class B: the fixed-frame helper raises Tcl errors on BF's shorter log | Error: |
-| tkt3457 (5), pager1 (2), io (1), exclusive (1) | class F: copying or renaming a journal BF never created | Error: |
-| exclusive2 (3) | class F: with the file overwritten under an exclusive lock, BF (no resident leaf pages) reads the damage at once; stock notices only at 2.8 | Error: |
-| walprotocol2 (crash at teardown) | class D knock-on, settled by ASan on 2026-10-26: 2.2's `BEGIN EXCLUSIVE` succeeds under lock-first and leaves its transaction open, so 2.4's `BEGIN` never takes the write lock and the test's callback (`db2 eval {INSERT ...}`) stays armed; `db2 close`'s last-close checkpoint takes the write lock, the callback evaluates `db2` while it is being closed, and tclsqlite frees the handle mid-close (heap-use-after-free in `delDatabaseRef`, freed by `dbEvalFinalize`).  ASan reports nothing in `sqlite3.c` (testfixture built with `-fsanitize=address`, tclsqlite's `Tcl_Alloc`/`Tcl_Free` routed to malloc/free, since Tcl's own allocator hides the free from ASan); closing `db` and `db2` explicitly in the other order runs clean | crash |
+| walcksum (16) | class B: the fixed-frame helper raises Tcl errors on BF's variable-length record frames | Error: |
+| superlock (5: 4.1, 6.7, 6.8, 6.14, 6.15) | file-swap section (round 5); excluded from the deviations | open |
+| exclusive2 (3: 2.4, 2.6, 2.7) | class F: the test zeroes 10 KB of the file under an exclusive lock and expects the cache to keep answering; BF keeps no leaf resident, re-reads it and reports the damage ("malformed") | Error: |
 | concurrent9 (1) | out of scope, BEGIN CONCURRENT (SQLITE_PROTOCOL) | open |
-| sharedA | hot-journal wait (hangs; killed by the watchdog) | hang |
+
+Resolved on 2026-10-30 (round 8): tkt3457, pager1, io, exclusive, sharedA
+(the hang) and walprotocol2 (the teardown crash).
 
 ## Progress
 
@@ -89,6 +90,63 @@ tests should check BF's behaviour rather than keep failing.  The mechanism:
 | 2026-10-26 | last close merges into base pages when the log has un-backfilled frames (`ffb626187`, `522ea2f84`) | **562** | **48** (sharedA still hangs; 329,520 tests, same as before) |
 | 2026-10-26 | rounds 6-7 (`884688827`, `136a95804`): no empty region, recovery CKPT lock, auto-checkpoint rule | **447** | **47** (sharedA still hangs) |
 | 2026-10-26 | documented deviations checked by exact value (`65dbbacb2`, 415 entries; dbstatus re-recorded under testrunner) | **36** | **10** (329,514 tests; sharedA still hangs) |
+| 2026-10-30 | round 8: writes buffer only in WAL mode; BF hint allocations benign; stock WRITE-lock order and wait without BEGIN CONCURRENT; 31 stale deviations pruned (384 left) | **25** | **4** (329,523 tests, 39 s; no hang) |
+
+### Round 8, 2026-10-30: rollback-journal writes and BEGIN CONCURRENT leftovers
+
+**Write buffering only in WAL mode** (`bfWriteBufferOk`, bf_btree.c).  In
+rollback-journal mode, COMMIT flushed every buffered record into its base page
+(`sqlite3BtreeCommitPhaseOne`), so buffering bought nothing.  It only moved
+the page writes, and the journal they create, to COMMIT.  That broke what the
+mode promises about the journal mid-transaction:
+- tkt3457, pager1-33, io-4.2.2 and exclusive-6.2 copy or rename the journal
+  mid-transaction;
+- sharedA hung waiting on one.
+
+Now insert, blind insert, update and write-back delete all write through
+unless the pager is in WAL mode.  The record cache still serves reads in
+every mode.  The same change fixed what had been recorded as deviations:
+- the lock level (cache-2.3.3, 2.4.3);
+- deferred freeing (shortread1-1.2);
+- page layout (pragma-22);
+- cacheflush-1.3.2, stmt-1.6/2.x, stat-2.1, io-4.2.1 and exclusive-6.3.
+
+Every benchmark configuration runs in WAL mode.  The harness loader
+(`journal_mode=off`) now writes through.
+
+**Benign hint allocations.**  Rollback-mode writes now take the write-through
+path, which exposed two BF allocations that swallow SQLITE_NOMEM by design:
+- the known-leaf bitmap (`sqlite3BfLeafBitSet`): a missing bit costs a leaf
+  read;
+- the descent shortcut's scratch buffer (`btreeBfServeFromCache`): a failure
+  falls back to an ordinary descent.
+
+malloc.test's fault injection counted both as unreported failures (malloc-6,
+malloc-26).  They are now bracketed with `sqlite3BeginBenignMalloc`, as SQLite
+does for its own hints.  Both were found with a gdb breakpoint on
+`sqlite3Fault`.
+
+**Stock WRITE-lock behaviour without BEGIN CONCURRENT.**  Two C4c mechanisms
+exist for group commit, and a build with `SQLITE_OMIT_CONCURRENT` never defers
+a commit (`pager.c` arms the group sync off):
+- *Lock-first* (btree.c): the WRITE lock was taken before the snapshot, so
+  BEGIN EXCLUSIVE racing a commit got the new snapshot instead of
+  BUSY_SNAPSHOT.  This produced the walprotocol2 teardown crash (round 7, via
+  the still-armed callback) and the class D/W deviations.
+- *In-process wait* (`walWriteLock`): every WRITE attempt waited up to
+  100 ms, on top of the busy handler.  busy2 1.x.3 waited 3.0 s on a 1 s
+  timeout, about 100 ms per retry (19 busy-handler sleeps summing to exactly
+  1,000 ms; measured with gdb).
+
+Both are now compiled only with BEGIN CONCURRENT.  The thesis build takes
+stock's order, and only the busy handler waits (1.005 s).
+- walprotocol2, busy2 and walsetlk pass natively.
+- wal2-5.1 was re-recorded: its lock sequence still contains the region
+  step's CKPT-then-WRITE (class A).
+- Classes D and W are retired.  cache-1.2 and 2.3.6/2.3.8 count resident
+  pcache pages, so they were reclassified to F, now "page-cache residency".
+
+Gate `--full` 60/60 after each change.
 
 **Exact rowid allocation.**  `OP_NewRowid` took the base B-tree's last cell
 plus a per-root "largest rowid ever buffered", which was monotonic and never

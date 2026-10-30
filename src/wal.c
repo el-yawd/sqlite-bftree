@@ -4633,7 +4633,10 @@ static int walWriteLock(Wal *pWal){
   if( pWal->readOnly ){
     rc = SQLITE_READONLY;
   }else{
-#ifndef SQLITE_OMIT_BF_CACHE
+#if !defined(SQLITE_OMIT_BF_CACHE) && !defined(SQLITE_OMIT_CONCURRENT)
+    /* C4c: wait briefly for a committer's short hold.  Without BEGIN
+    ** CONCURRENT, stock's single try: the busy handler alone decides how long
+    ** to wait (busy2 1.x.3 waited 3 s on a 1 s timeout, 100 ms per retry). */
     rc = walBfWriteLockWait(pWal, 100);
 #else
     rc = walLockExclusive(pWal, WAL_WRITE_LOCK, 1);
