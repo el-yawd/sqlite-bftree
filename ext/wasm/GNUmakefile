@@ -208,6 +208,11 @@ b.cp = $(call b.mkdir@); \
   echo '$(logtag.$(1)) $(emo.disk) $(2) ==> $3'; \
   cp -f -p $(2) $(3) || exit
 
+# D.common = flags to use for all $(bin.c-pp) invocations. These must
+# be passed before any input file names because c-pp's args are
+# processed in their given order.
+D.common = -@policy=error
+
 #
 # $(call b.c-pp.shcmd,LOGTAG,src,dest,-Dx=y...)
 #
@@ -221,7 +226,9 @@ b.cp = $(call b.mkdir@); \
 define b.c-pp.shcmd
 $(call b.mkdir@); \
 $(call b.echo,$(1),$(emo.disk)$(emo.lock)[$(3)] $(4)); \
-rm -f $(3); $(bin.c-pp) -o $(3) $(4) $(2) || exit; \
+rm -f $(3); \
+if [ x1 = x$(loud.if) ]; then set -x; fi; \
+$(bin.c-pp) -o $(3) $(D.common) $(4) $(2) || exit; \
 chmod -w $(3)
 endef
 
@@ -234,7 +241,7 @@ endef
 define b.c-pp.target
 $(3): $$(MAKEFILE_LIST) $$(bin.c-pp) $(2)
 	@$$(call b.mkdir@)
-	@$$(call b.c-pp.shcmd,$(1),$(2),$(3),$(4) $$(b.c-pp.target.flags))
+	@$$(call b.c-pp.shcmd,$(1),$(2),$(3),$(4))
 CLEAN_FILES += $(3)
 endef
 
@@ -302,19 +309,20 @@ endif
 # Set up sqlite3.c and sqlite3.h...
 #
 # To build with SEE (https://sqlite.org/see), either put sqlite3-see.c
-# in $(dir.top) or pass sqlite3.c=PATH_TO_sqlite3-see.c to the $(MAKE)
-# invocation. Note that only encryption modules with no 3rd-party
+# in $(dir.top) or pass sqlite3.c=/path/to/sqlite3-see.c to the
+# $(MAKE) invocation. Only encryption modules with no 3rd-party
 # dependencies will currently work here: AES256-OFB, AES128-OFB, and
 # AES128-CCM. Not coincidentally, those 3 modules are included in the
-# sqlite3-see.c bundle. Note, however, that distributing an SEE build
-# of the WASM on a public site is in violation of the SEE license
-# because it effectively provides a usable copy of the SEE build to
-# all visitors.
+# sqlite3-see.c bundle. However, distributing an SEE build of the WASM
+# on a public site is in violation of the SEE license because it
+# effectively provides a usable copy of the SEE build to all visitors.
+# Its use is permitted within the intranet of an SEE licensee, but use
+# on networks accessible to non-licensees is in violation.
 #
 # A custom sqlite3.c must not have any spaces in its name.
-# $(sqlite3.canonical.c) must point to the sqlite3.c in
-# the sqlite3 canonical source tree, as that source file
-# is required for certain utility and test code.
+# $(sqlite3.canonical.c) must point to the sqlite3.c in the sqlite3
+# canonical source tree, as that source file is required for certain
+# utility and test code.
 #
 sqlite3.canonical.c = $(dir.top)/sqlite3.c
 sqlite3.c ?= $(firstword $(wildcard $(dir.top)/sqlite3-see.c) $(sqlite3.canonical.c))
@@ -352,7 +360,8 @@ else
     SQLITE_C_IS_SEE = 0
   else
     SQLITE_C_IS_SEE = 1
-    $(info This is an SEE build)
+    D.common += -Denable-see
+    $(info $(emo.lock)$(emo.lock)$(emo.lock) This is an SEE build $(emo.lock)$(emo.lock)$(emo.lock))
   endif
 endif
 
@@ -527,12 +536,29 @@ endif
 # WASM file is in use.
 #
 # If $(WASM_CUSTOM_INSTANTIATE) is 1 then mkwasmbuilds will add
-# -Dcustom-Module.instantiateWasm to some of the builds. This is
-# experimental but works on all browsers tested by its developer.
+# -Dcustom-Module.instantiateWasm to some of the builds. This problem
+# this solves is that various JS builds usually result in different JS
+# but identical binary WASM files. A custom loader allows us to define
+# the WASM filename used by the JS, enabling us to consolidate
+# identical binaries by redirecting the JS to use a single
+# copy. Without this we would need to distribute all JS/WASM files in
+# pairs, and most of the WASM files in that set would be identical.
 #
 # Changing this may require a clean rebuild. It also might not work.
 #
+# A value of 1 is required for the base64.wasm=1 build, as this custom
+# instantiator is where we embed the base64-encoded WASM files.
+#
+# 2026-07: it's been deployed almost a year now and the only issues
+# with it were in npm-/node-specific builds, where we now
+# automatically disable it.
 WASM_CUSTOM_INSTANTIATE = 1
+
+ifeq (0,$(WASM_CUSTOM_INSTANTIATE))
+ifeq (1,$(base64.wasm))
+  $(error base64.wasm=1 is incompatible with WASM_CUSTOM_INSTANTIATE=0)
+endif
+endif
 
 #
 # $(bin.c-pp): a minimal text file preprocessor. Like C's but much
@@ -558,38 +584,80 @@ WASM_CUSTOM_INSTANTIATE = 1
 #
 # c-pp-lite.c was written specifically for the sqlite project's
 # JavaScript builds but is maintained as a standalone project:
-# https://fossil.wanderinghorse.net/r/c-pp
+# https://fossil.wanderinghorse.net/r/c-pp. It has since been vastly
+# extended, largely reimplemented, and has dropped the "lite" suffix.
 #
 # The SQLITE_... build flags used here have NO EFFECT on the JS/WASM
 # build. They are solely for use with $(bin.c-pp) itself.
 #
 # -D... flags which should be included in all invocations should be
-# appended to $(b.c-pp.target.flags).
+# appended to $(D.common).
 #
-bin.c-pp = ./c-pp-lite
-$(bin.c-pp): c-pp-lite.c $(sqlite3.c) $(MAKEFILE)
-	$(CC) -O0 -o $@ c-pp-lite.c $(sqlite3.c) '-DCMPP_DEFAULT_DELIM="//#"' -I$(dir.top) \
+bin.c-pp = ./c-pp
+$(bin.c-pp): libcmpp.c $(sqlite3.c) $(MAKEFILE)
+	$(CC) -O0 -o $@ libcmpp.c $(dir.top)/sqlite3.c -I$(dir.top) \
 		-DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_UTF16 \
 		-DSQLITE_OMIT_SHARED_CACHE -DSQLITE_OMIT_WAL -DSQLITE_THREADSAFE=0 \
-		-DSQLITE_TEMP_STORE=3
+		-DSQLITE_TEMP_STORE=3 \
+		'-DCMPP_DEFAULT_DELIM="//#"' -DCMPP_MAIN -DCMPP_OMIT_D_MODULE \
+		-DCMPP_OMIT_D_PIPE -lm
 DISTCLEAN_FILES += $(bin.c-pp)
-b.c-pp.target.flags ?=
-ifeq (1,$(SQLITE_C_IS_SEE))
-  b.c-pp.target.flags += -Denable-see
-endif
-api.oo1 ?= 1
-ifeq (0,$(api.oo1))
-  b.c-pp.target.flags += -Domit-oo1
+
+ifeq (0,$(MAKING_CLEAN))
+  # omit-api="feature names..." disables various features by name.
+  # Recognized names are:
+  #
+  #   kvvfs oo1 opfs opfs-sahpool opfs-wl vtab worker1
+  #
+  # The name "OPFS" is shorthand for all of the OPFS VFSes. For-nodejs
+  # builds filter out OPFS from within the OPFS-using files so OPFS is
+  # implied for those builds.
+  #
+  # The name "ALL" is shorthand for all of the above names.
+  D.omit =
+  ifneq (,$(omit-api))
+    # Translate omit-api="X Y" into -Domit-X...
+    Xomit-api := $(subst ALL,kvvfs oo1 OPFS worker1,$(omit-api))
+    Xomit-api := $(subst OPFS,opfs opfs-sahpool opfs-wl,$(Xomit-api))
+    Xomit-api := $(sort $(Xomit-api))
+    #$(foreach X,$(Xomit-api),$(eval D.omit += -Domit-$(X)))
+    D.omit = $(patsubst %,-Domit-%,$(Xomit-api))
+  endif
+  ifneq (,$(D.omit))
+    D.common += $(D.omit)
+    achtung = $(emo.megaphone) WARNING $(emo.megaphone)
+    $(info $(achtung): *******************************************************************)
+    $(info $(achtung): Be sure to do 'make clean' before using custom omit-api flags.)
+    $(info $(achtung): Omit flags: $(D.omit))
+    $(info $(achtung): *******************************************************************)
+  endif
 endif
 
 #
 # cflags.common = C compiler flags for all builds
 cflags.common =  -I. -I$(dir $(sqlite3.c)) -std=c99 -fPIC
+
+#
 # emcc.WASM_BIGINT = 1 for BigInt (C int64) support, else 0.  The API
 # disables certain features if BigInt is not enabled and such builds
-# _are not tested_ on any regular basis.
+# _are not tested_ on any regular basis. Update 2026-07: Browsers old
+# enough to not have BigInt probably won't otherwise run the WASM
+# build (and we've never had direct access to such a browser to test
+# on). i.e. non-BigInt builds are effectively unnecessary and can be
+# safely removed at some point.
+#
+# Emscripten 6.0.8 (2026-08-20) deprecates WASM_BIGINT, now behaving
+# as if WASM_BIGINT were always 1. WASM_BIGINT=1 has been its default
+# since 4.0.0 (2025-01-14).  We have not tested WASM_BIGINT=0 builds
+# since the earliest days of ext/wasm's development, so this does not
+# really change anything for us but does give us justification to
+# strip out the parts of the JS code which try to adapt to no-BigInt
+# environments (but are untested in such).
+#
 emcc.WASM_BIGINT ?= 1
-emcc.MEMORY64 ?= 0
+# emcc 6.0.1 deprecates -sMEMORY64=1 in favor of --target=wasm64
+emcc.MEMORY64 ?= --target=wasm64
+#emcc.MEMORY64 ?= -sMEMORY64=1
 #
 # https://emscripten.org/docs/tools_reference/settings_reference.html#memory64
 #
@@ -689,7 +757,9 @@ emcc.jsflags = -fPIC
 #emcc.jsflags += -Wno-gcc-install-dir-libstdcxx
 #emcc is not passing ^^^ this on to clang
 emcc.jsflags += --no-entry
-emcc.jsflags += -sWASM_BIGINT=$(emcc.WASM_BIGINT)
+# emcc 6.0.12+ emits ugly warnings if we turn on BIGINT,
+# despite the value being the same one it will use by
+# default: emcc.jsflags += -sWASM_BIGINT=$(emcc.WASM_BIGINT)
 emcc.jsflags += -sMODULARIZE
 emcc.jsflags += -sDYNAMIC_EXECUTION=0
 emcc.jsflags += -sNO_POLYFILL
@@ -817,11 +887,11 @@ emcc.jsflags += -sLLD_REPORT_UNDEFINED
 #
 
 #
-# b.call.patch-export-default is used by mkwasmbuilds.c and the
-# wasmfs build. $1 is 1 if the build mode needs this workaround
-# (modes: esm, bundler-friendly, node) and 0 if not (vanilla). $2 must
-# be 0 for all builds except sqlite3-wasmfs.mjs, in which case it must
-# be 1. $(3) is an optional log prefix, defaulting to $(logtag.@)
+# b.call.patch-export-default is used by mkwasmbuilds.c. $1 is 1 if
+# the build mode needs this workaround (modes: esm, bundler-friendly,
+# node) and 0 if not (vanilla). $2 must be 0 for all builds except
+# sqlite3-wasmfs.mjs, in which case it must be 1. $(3) is an optional
+# log prefix, defaulting to $(logtag.@)
 #
 # Reminder for ESM builds: even if we use -sEXPORT_ES6=0, emcc _still_
 # adds:
@@ -886,7 +956,7 @@ sqlite3-api-build-version.js = $(dir.tmp)/sqlite3-api-build-version.js
 $(sqlite3-api-build-version.js): $(bin.version-info) $(MAKEFILE)
 	@echo '$(logtag.@) $(emo.disk)'; { \
 		$(call b.mkdir@); \
-		echo 'globalThis.sqlite3ApiBootstrap.initializers.push(function(sqlite3){'; \
+		echo 'sqlite3ApiBootstrap.initializers.push(function(sqlite3){'; \
 		echo -n '  sqlite3.version = '; \
 		$(bin.version-info) --json; \
 		echo ';'; \
@@ -894,15 +964,13 @@ $(sqlite3-api-build-version.js): $(bin.version-info) $(MAKEFILE)
 	} > $@
 
 #
-# Inputs/outputs for the sqlite3-api.js family.
-#
-# sqlite3-api.jses = the list of JS files which make up
+# $(sqlite3-api.jses) = the list of JS files which make up
 # sqlite3-api.js, in the order they need to be assembled.
 sqlite3-api.jses = $(sqlite3-license-version.js)
-sqlite3-api.jses += $(dir.api)/sqlite3-api-prologue.js
+sqlite3-api.jses += $(dir.api)/sqlite3-api-prologue.c-pp.js
 sqlite3-api.jses += $(sqlite3-api-build-version.js)
-sqlite3-api.jses += $(dir.common)/whwasmutil.js
-sqlite3-api.jses += $(dir.jacc)/jaccwabyt.js
+sqlite3-api.jses += $(dir.common)/whwasmutil.c-pp.js
+sqlite3-api.jses += $(dir.jacc)/jaccwabyt.c-pp.js
 sqlite3-api.jses += $(dir.api)/sqlite3-api-glue.c-pp.js
 sqlite3-api.jses += $(dir.api)/sqlite3-api-oo1.c-pp.js
 sqlite3-api.jses += $(dir.api)/sqlite3-api-worker1.c-pp.js
@@ -911,8 +979,10 @@ ifeq (0,$(wasm-bare-bones))
   sqlite3-api.jses += $(dir.api)/sqlite3-vtab-helper.c-pp.js
 endif
 sqlite3-api.jses += $(dir.api)/sqlite3-vfs-kvvfs.c-pp.js
+sqlite3-api.jses += $(dir.api)/opfs-common-shared.c-pp.js
 sqlite3-api.jses += $(dir.api)/sqlite3-vfs-opfs.c-pp.js
 sqlite3-api.jses += $(dir.api)/sqlite3-vfs-opfs-sahpool.c-pp.js
+sqlite3-api.jses += $(dir.api)/sqlite3-vfs-opfs-wl.c-pp.js
 
 # Parallel builds can fail if $(sqlite3-license-version.js) is not
 # created early enough, so make all files in $(sqlite-api.jses) except
@@ -1016,14 +1086,14 @@ emcc.flags.fiddle = \
   $(emcc.cflags) $(emcc_opt_full) \
   --minify 0 \
   -sALLOW_TABLE_GROWTH \
-  -sMEMORY64=$(emcc.MEMORY64) \
+  -sALLOW_MEMORY_GROWTH \
+  -sASSERTIONS \
   -sINITIAL_MEMORY=$(emcc.INITIAL_MEMORY.8) \
   -sABORTING_MALLOC \
   -sSTRICT_JS=0 \
   -sENVIRONMENT=web,worker \
   -sMODULARIZE \
   -sDYNAMIC_EXECUTION=0 \
-  -sWASM_BIGINT=$(emcc.WASM_BIGINT) \
   -sEXPORT_NAME=$(sqlite3.js.init-func) \
   -Wno-limited-postlink-optimizations \
   $(emcc.exportedRuntimeMethods),FS \
@@ -1149,7 +1219,6 @@ $(eval $(call gen-worker1,-bundler-friendly.mjs,$(c-pp.D.bundler)))
 
 #
 # sqlite3-worker1-promiser*.*
-# TODO: 64-bit
 #
 define gen-promiser
 # $1 = X.ext part of sqlite3-worker1-promiserX.ext
@@ -1182,13 +1251,13 @@ all: demos
 #######################################################################
 
 #
-# "SOAP" is a static file which is not part of the amalgamation but
-# gets copied into the build output folder and into each of the fiddle
-# builds.
+# "SOAP" is not part of the amalgamation but gets copied into the
+# build output folder and into each of the fiddle builds.
 #
 sqlite3.ext.js += $(dir.dout)/sqlite3-opfs-async-proxy.js
-$(dir.dout)/sqlite3-opfs-async-proxy.js: $(dir.api)/sqlite3-opfs-async-proxy.js
-	@$(call b.cp,@,$<,$@)
+$(eval $(call b.c-pp.target,soap,\
+  $(dir.api)/sqlite3-opfs-async-proxy.c-pp.js,\
+  $(dir.dout)/sqlite3-opfs-async-proxy.js))
 
 #
 # Add a dep of $(sqlite3.ext.js) on every individual build's JS file.
@@ -1240,7 +1309,6 @@ emcc.speedtest1.common += -sALLOW_TABLE_GROWTH
 emcc.speedtest1.common += -sDYNAMIC_EXECUTION=0
 emcc.speedtest1.common += --minify 0
 emcc.speedtest1.common += -sEXPORT_NAME=$(sqlite3.js.init-func)
-emcc.speedtest1.common += -sWASM_BIGINT=$(emcc.WASM_BIGINT)
 speedtest1.exit-runtime0 = -sEXIT_RUNTIME=0
 speedtest1.exit-runtime1 = -sEXIT_RUNTIME=1
 # Re -sEXIT_RUNTIME=1 vs 0: if it's 1 and speedtest1 crashes, we get
@@ -1302,7 +1370,7 @@ $(eval $(call gen-st64,speedtest1-worker.js,speedtest1-worker-64bit.js))
 # 1) Load sqlite3 in the main UI thread of a conventional script.
 # 2) Load sqlite3 in a conventional Worker thread.
 # 3) Load sqlite3 as an ES6 module (ESM) in the main thread.
-# 4) Load sqlite3 as an ESM worker. (Not all browsers support this.)
+# 4) Load sqlite3 as an ESM worker.
 #
 # To that end, we require two separate builds of tester1.js:
 #
@@ -1319,7 +1387,7 @@ $(eval $(call gen-st64,speedtest1-worker.js,speedtest1-worker-64bit.js))
 #
 define gen-tester1.js
 # $1 = build name to have a dep on
-# $2 = suffix for tester1SUFFIX JS
+# $2 = suffix for tester1${2} JS
 # $3 = $(bin.c-pp) flags
 $(call b.c-pp.target,test,tester1.c-pp.js,tester1$(2),$(3))
 tester1$(2): $(sqlite3.ext.js) $(out.$(1).wasm)
@@ -1394,9 +1462,9 @@ all: tester1
 #
 # jquery.terminal support for fiddle:
 #
-# If a clone of https://github.com/jcubic/jquery.terminal
-# is found in $(JQTERM), defaulting to $(HOME)/src/jquery.terminal
-# then add jquery.terminal support to fiddle.
+# If a clone of https://github.com/jcubic/jquery.terminal is found in
+# dir $(JQTERM), defaulting to $(HOME)/src/jquery.terminal then add
+# jquery.terminal support to fiddle.
 #
 # To build that package, from its checkout dir:
 #
@@ -1541,8 +1609,9 @@ endif
 ########################################################################
 
 # Run local web server for the test/demo pages.
+httpd.port ?= 8321
 httpd:
-	althttpd -max-age 1 -enable-sab 1 -page index.html
+	althttpd -port $(httpd.port) -max-age 1 -enable-sab 1 -page index.html
 
 ########################################################################
 # fiddle_remote is the remote destination for the fiddle app. It must
@@ -1622,7 +1691,7 @@ sqlite3-node.mjs \
 npm: $(sqlite3.canonical.c)
 	@echo "$(emo.cleanup) Forcing a clean rebuild to ensure consistent optimization flags."
 	$(MAKE) clean
-	$(MAKE) -e "emcc_opt=-Oz $(emcc-opt-extra)" $(npm_files)
+	$(MAKE) -e "emcc_opt=-Oz $(emcc-opt-extra)" "omit-api=$(omit-api)" $(npm_files)
 	rm -f $(npm.bundle.zip); zip -r $(npm.bundle.zip) $(npm_files)
 	unzip -l $(npm.bundle.zip)
 

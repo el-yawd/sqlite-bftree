@@ -143,7 +143,7 @@ struct StatCursor {
 struct StatTable {
   sqlite3_vtab base;              /* base class.  MUST BE FIRST! */
   sqlite3 *db;                    /* Database connection that owns this vtab */
-  int iDb;                        /* Index of database to analyze */
+  char *zDb;                      /* Schema to analyze.  NULL means "main" */
 };
 
 #ifndef get2byte
@@ -163,6 +163,8 @@ static int statConnect(
   StatTable *pTab = 0;
   int rc = SQLITE_OK;
   int iDb;
+  const char *zDb = 0;
+  i64 nDb = 0;
   (void)pAux;
 
   if( argc>=4 ){
@@ -173,13 +175,13 @@ static int statConnect(
       *pzErr = sqlite3_mprintf("no such database: %s", argv[3]);
       return SQLITE_ERROR;
     }
-  }else{
-    iDb = 0;
+    zDb = db->aDb[iDb].zDbSName;
+    nDb = strlen(zDb)+1;
   }
   sqlite3_vtab_config(db, SQLITE_VTAB_DIRECTONLY);
   rc = sqlite3_declare_vtab(db, zDbstatSchema);
   if( rc==SQLITE_OK ){
-    pTab = (StatTable *)sqlite3_malloc64(sizeof(StatTable));
+    pTab = (StatTable *)sqlite3_malloc64(sizeof(StatTable)+nDb);
     if( pTab==0 ) rc = SQLITE_NOMEM_BKPT;
   }
 
@@ -187,7 +189,11 @@ static int statConnect(
   if( rc==SQLITE_OK ){
     memset(pTab, 0, sizeof(StatTable));
     pTab->db = db;
-    pTab->iDb = iDb;
+    if( zDb ){
+      /* Remember the schema by name, as DETACH can renumber schemas */
+      pTab->zDb = (char*)&pTab[1];
+      memcpy(pTab->zDb, zDb, nDb);
+    }
   }
 
   *ppVtab = (sqlite3_vtab*)pTab;
@@ -232,11 +238,22 @@ static int statBestIndex(sqlite3_vtab *tab, sqlite3_index_info *pIdxInfo){
     }
     switch( pIdxInfo->aConstraint[i].iColumn ){
       case 0: {    /* name */
-        iName = i;
+        const char *zColl = sqlite3_vtab_collation(pIdxInfo, i);
+        if( sqlite3_stricmp(zColl, sqlite3StrBINARY)==0 ){
+          iName = i;
+        }
         break;
       }
       case 10: {   /* schema */
-        iSchema = i;
+        /* Schema names are matched without regard to case.  So the
+        ** constraint can only be used if its collation is BINARY or
+        ** NOCASE.  Otherwise, leave it for SQLite to evaluate. */
+        const char *zColl = sqlite3_vtab_collation(pIdxInfo, i);
+        if( sqlite3_stricmp(zColl, sqlite3StrBINARY)==0
+         || sqlite3_stricmp(zColl, "NOCASE")==0
+        ){
+          iSchema = i;
+        }
         break;
       }
       case 11: {   /* aggregate */
@@ -288,7 +305,6 @@ static int statBestIndex(sqlite3_vtab *tab, sqlite3_index_info *pIdxInfo){
 ** Open a new DBSTAT cursor.
 */
 static int statOpen(sqlite3_vtab *pVTab, sqlite3_vtab_cursor **ppCursor){
-  StatTable *pTab = (StatTable *)pVTab;
   StatCursor *pCsr;
 
   pCsr = (StatCursor *)sqlite3_malloc64(sizeof(StatCursor));
@@ -297,7 +313,6 @@ static int statOpen(sqlite3_vtab *pVTab, sqlite3_vtab_cursor **ppCursor){
   }else{
     memset(pCsr, 0, sizeof(StatCursor));
     pCsr->base.pVtab = pVTab;
-    pCsr->iDb = pTab->iDb;
   }
 
   *ppCursor = (sqlite3_vtab_cursor *)pCsr;
@@ -418,7 +433,9 @@ static int statDecodePage(Btree *pBt, StatPage *p){
   p->nMxPayload = 0;
   szPage = sqlite3BtreeGetPageSize(pBt);
 
-  nUnused = get2byte(&aHdr[5]) - nHdr - 2*p->nCell;
+  nUnused = get2byte(&aHdr[5]);
+  if( nUnused==0 ) nUnused = 65536;
+  nUnused -= nHdr + 2*p->nCell;
   nUnused += (int)aHdr[7];
   iOff = get2byte(&aHdr[1]);
   while( iOff ){
@@ -510,7 +527,7 @@ statPageIsCorrupt:
 */
 static void statSizeAndOffset(StatCursor *pCsr){
   StatTable *pTab = (StatTable *)((sqlite3_vtab_cursor *)pCsr)->pVtab;
-  Btree *pBt = pTab->db->aDb[pTab->iDb].pBt;
+  Btree *pBt = pTab->db->aDb[pCsr->iDb].pBt;
   Pager *pPager = sqlite3BtreePager(pBt);
   sqlite3_file *fd;
   sqlite3_int64 x[2];
@@ -612,12 +629,14 @@ statNextRestart:
     while( p->iCell<p->nCell ){
       StatCell *pCell = &p->aCell[p->iCell];
       while( pCell->iOvfl<pCell->nOvfl ){
-        int nUsable, iOvfl;
+        int nUsable;
+        int iOvfl = pCell->iOvfl;
         sqlite3BtreeEnter(pBt);
         nUsable = sqlite3BtreeGetPageSize(pBt) - 
                         sqlite3BtreeGetReserveNoMutex(pBt);
         sqlite3BtreeLeave(pBt);
         pCsr->nPage++;
+        pCsr->iPageno = pCell->aOvfl[iOvfl];
         statSizeAndOffset(pCsr);
         if( pCell->iOvfl<pCell->nOvfl-1 ){
           pCsr->nPayload += nUsable - 4;
@@ -625,11 +644,9 @@ statNextRestart:
           pCsr->nPayload += pCell->nLastOvfl;
           pCsr->nUnused += nUsable - 4 - pCell->nLastOvfl;
         }
-        iOvfl = pCell->iOvfl;
         pCell->iOvfl++;
         if( !pCsr->isAgg ){
           pCsr->zName = (char *)sqlite3_column_text(pCsr->pStmt, 0);
-          pCsr->iPageno = pCell->aOvfl[iOvfl];
           pCsr->zPagetype = "overflow";
           pCsr->zPath = z = sqlite3_mprintf(
               "%s%.3x+%.6x", p->zPath, p->iCell, iOvfl
@@ -759,8 +776,17 @@ static int statFilter(
       pCsr->isEof = 1;
       return SQLITE_OK;
     }
+  }else if( pTab->zDb ){
+    pCsr->iDb = sqlite3FindDbName(pTab->db, pTab->zDb);
+    if( pCsr->iDb<0 ){
+      pCsr->iDb = 0;
+      sqlite3_free(pTab->base.zErrMsg);
+      pTab->base.zErrMsg = sqlite3_mprintf("no such database: %s",
+                                           pTab->zDb);
+      return SQLITE_ERROR;
+    }
   }else{
-    pCsr->iDb = pTab->iDb;
+    pCsr->iDb = 0;
   }
   if( idxNum & 0x02 ){
     /* name=? constraint is present */

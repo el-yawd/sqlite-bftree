@@ -228,6 +228,32 @@ static const sqlite3_io_methods vstat_io_methods = {
   vstatUnfetch                     /* xUnfetch */
 };
 
+/* Methods for a file whose underlying VFS has no shared-memory methods.
+** Leaving xShmMap NULL tells SQLite not to use WAL mode on this file,
+** just as it would for the underlying VFS.
+*/
+static const sqlite3_io_methods vstat_noshm_io_methods = {
+  3,                              /* iVersion */
+  vstatClose,                      /* xClose */
+  vstatRead,                       /* xRead */
+  vstatWrite,                      /* xWrite */
+  vstatTruncate,                   /* xTruncate */
+  vstatSync,                       /* xSync */
+  vstatFileSize,                   /* xFileSize */
+  vstatLock,                       /* xLock */
+  vstatUnlock,                     /* xUnlock */
+  vstatCheckReservedLock,          /* xCheckReservedLock */
+  vstatFileControl,                /* xFileControl */
+  vstatSectorSize,                 /* xSectorSize */
+  vstatDeviceCharacteristics,      /* xDeviceCharacteristics */
+  0,                               /* xShmMap */
+  0,                               /* xShmLock */
+  0,                               /* xShmBarrier */
+  0,                               /* xShmUnmap */
+  vstatFetch,                      /* xFetch */
+  vstatUnfetch                     /* xUnfetch */
+};
+
 
 
 /*
@@ -419,13 +445,20 @@ static int vstatFetch(
   void **pp
 ){
   VStatFile *p = (VStatFile *)pFile;
-  return p->pReal->pMethods->xFetch(p->pReal, iOfst, iAmt, pp);
+  if( p->pReal->pMethods->iVersion>2 && p->pReal->pMethods->xFetch ){
+    return p->pReal->pMethods->xFetch(p->pReal, iOfst, iAmt, pp);
+  }
+  *pp = 0;
+  return SQLITE_OK;
 }
 
 /* Release a memory-mapped page */
 static int vstatUnfetch(sqlite3_file *pFile, sqlite3_int64 iOfst, void *pPage){
   VStatFile *p = (VStatFile *)pFile;
-  return p->pReal->pMethods->xUnfetch(p->pReal, iOfst, pPage);
+  if( p->pReal->pMethods->iVersion>2 && p->pReal->pMethods->xUnfetch ){
+    return p->pReal->pMethods->xUnfetch(p->pReal, iOfst, pPage);
+  }
+  return SQLITE_OK;
 }
 
 /*
@@ -461,7 +494,13 @@ static int vstatOpen(
     p->eFiletype = VFSSTAT_TRANSIENT;
   }
   STATCNT(p->eFiletype,VFSSTAT_OPEN)++;
-  pFile->pMethods = rc ? 0 : &vstat_io_methods;
+  if( rc ){
+    pFile->pMethods = 0;
+  }else if( p->pReal->pMethods->iVersion>=2 && p->pReal->pMethods->xShmMap ){
+    pFile->pMethods = &vstat_io_methods;
+  }else{
+    pFile->pMethods = &vstat_noshm_io_methods;
+  }
   return rc;
 }
 
@@ -613,7 +652,7 @@ static int vstattabConnect(
 
   rc = sqlite3_declare_vtab(db,"CREATE TABLE x(file,stat,count)");
   if( rc==SQLITE_OK ){
-    pNew = *ppVtab = sqlite3_malloc( sizeof(*pNew) );
+    pNew = *ppVtab = sqlite3_malloc64( sizeof(*pNew) );
     if( pNew==0 ) return SQLITE_NOMEM;
     memset(pNew, 0, sizeof(*pNew));
   }
@@ -633,7 +672,7 @@ static int vstattabDisconnect(sqlite3_vtab *pVtab){
 */
 static int vstattabOpen(sqlite3_vtab *p, sqlite3_vtab_cursor **ppCursor){
   VfsStatCursor *pCur;
-  pCur = sqlite3_malloc( sizeof(*pCur) );
+  pCur = sqlite3_malloc64( sizeof(*pCur) );
   if( pCur==0 ) return SQLITE_NOMEM;
   memset(pCur, 0, sizeof(*pCur));
   *ppCursor = &pCur->base;
@@ -810,14 +849,22 @@ int sqlite3_vfsstat_init(
 ){
   int rc = SQLITE_OK;
   SQLITE_EXTENSION_INIT2(pApi);
+  if( sqlite3_vfs_find("vfslog")!=0 ) return SQLITE_OK;
   vstat_vfs.pVfs = sqlite3_vfs_find(0);
   if( vstat_vfs.pVfs==0 ) return SQLITE_ERROR;
   vstat_vfs.base.szOsFile = sizeof(VStatFile) + vstat_vfs.pVfs->szOsFile;
   rc = sqlite3_vfs_register(&vstat_vfs.base, 1);
   if( rc==SQLITE_OK ){
-    rc = vstatRegister(db, pzErrMsg, pApi);
+    rc = sqlite3_auto_extension((void(*)(void))vstatRegister);
     if( rc==SQLITE_OK ){
-      rc = sqlite3_auto_extension((void(*)(void))vstatRegister);
+      rc = vstatRegister(db, pzErrMsg, pApi);
+      if( rc!=SQLITE_OK ){
+        sqlite3_cancel_auto_extension((void(*)(void))vstatRegister);
+      }
+    }
+    if( rc!=SQLITE_OK ){
+      /* The extension is about to be unloaded, so remove its VFS. */
+      sqlite3_vfs_unregister(&vstat_vfs.base);
     }
   }
   if( rc==SQLITE_OK ) rc = SQLITE_OK_LOAD_PERMANENTLY;

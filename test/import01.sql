@@ -22,6 +22,10 @@
 .mode tty
 .check ''
 
+.if NOT capable('vtab')
+.exit
+.endif
+
 .testcase 100
 CREATE TABLE t1(a,b,c);
 .import -csv <<END t1
@@ -119,12 +123,12 @@ END
 .testcase 141
 SELECT sql FROM sqlite_schema WHERE name='t1';
 .check <<END
-╭───────────────────────────────────╮
-│                sql                │
-╞═══════════════════════════════════╡
-│ CREATE TABLE "t1"(                │
-│ "abc" ANY, "def" ANY, "xy z" ANY) │
-╰───────────────────────────────────╯
+╭───────────────────────╮
+│          sql          │
+╞═══════════════════════╡
+│ CREATE TABLE "t1"(    │
+│ "abc", "def", "xy z") │
+╰───────────────────────╯
 END
 
 .testcase 150
@@ -138,7 +142,7 @@ SELECT * FROM t1;
 .check <<END
 Column separator ",", row separator "\n"
 CREATE TABLE "main"."t1"(
-"abc" ANY, "def" ANY, "xy z" ANY)
+"abc", "def", "xy z")
 
 Added 2 rows with 0 errors using 3 lines of input
 ╭──────┬─────┬──────╮
@@ -150,6 +154,7 @@ Added 2 rows with 0 errors using 3 lines of input
 END
 
 .testcase 160
+.mode -reset box
 DROP TABLE t1;
 .import -csv -schema TEMP <<END t2
 "x"
@@ -195,6 +200,9 @@ m,n,o
 END
 SELECT * FROM t3;
 .check <<END
+╭───┬───┬───╮
+│ g │ h │ i │
+╘═══╧═══╧═══╛
 END
 
 .testcase 200 --error-prefix ERROR:

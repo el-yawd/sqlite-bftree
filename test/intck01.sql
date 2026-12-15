@@ -13,11 +13,13 @@
 #
 # Bug report sqlite.org/forum/forumpost/efc9bc9cb3
 #
+.open :memory:
+.dbconfig defensive off
 .testcase 100
 .mode quote
-.intck 1
+.intck register
 SELECT parse_create_index('CREATE IDEX i ON t("x',0);
-.check <<END
-1 steps, 0 errors
-NULL
-END
+.check NULL
+.testcase 110
+SELECT parse_create_index(strdup(''),0);
+.check NULL
