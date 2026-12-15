@@ -1,4 +1,1 @@
 concurrent9.test
-exclusive2.test
-superlock.test
-walcksum.test

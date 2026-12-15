@@ -729,9 +729,28 @@ proc do_test {name cmd expected} {
 
   if {![info exists ::G(match)] || [string match $::G(match) $name]} {
     if {[catch {uplevel #0 "$cmd;\n"} result]} {
-      output2_if_no_verbose -nonewline $name...
-      output2 "\nError: $result"
-      fail_test $name
+      # BF (test/bf/deviations.tcl, ::bf_deviation_error): a documented
+      # difference where BF raises an error passes only with BF's exact
+      # recorded message; any other error, or none, fails.
+      if {[info exists ::bf_deviation_error($name)]
+       && [string compare $result [lindex $::bf_deviation_error($name) 0]]==0} {
+        output1 " Ok (BF deviation, class\
+            [lindex $::bf_deviation_error($name) 2], error)"
+        incr ::bf_ndeviation
+      } else {
+        if {[info exists ::bf_deviation_error($name)]} {
+          output2 "! $name: BF error deviation recorded (class\
+              [lindex $::bf_deviation_error($name) 2]) but the error changed"
+        }
+        output2_if_no_verbose -nonewline $name...
+        output2 "\nError: $result"
+        if {[info exists ::env(BF_DEV_RECORD)]} {
+          set fdRec [open $::env(BF_DEV_RECORD) a]
+          puts $fdRec [list $name $result $expected error]
+          close $fdRec
+        }
+        fail_test $name
+      }
     } else {
       if {[permutation]=="maindbname"} {
         set result [string map [list [string tolower ICECUBE] main] $result]

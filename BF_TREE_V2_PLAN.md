@@ -4234,3 +4234,32 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
     exclusive2 2.4/2.6/2.7 (3, residency: BF reports the zeroed file as malformed instead of
     serving stale cache), concurrent9 (out of scope).
   - gate --full 60/60 after each change.
+
+### 2026-12-15 — Claude Opus 5.5 — SQLite suite, round 9: 25 / 4 -> 1 / 1 (the shared stock baseline)
+
+- **Bug fixed, superlock 6.7/6.8/6.14/6.15: a stale record cache after a file swap.**
+  - The swap happens under a superlock, which zeroes the wal-index header.  With both logs
+    empty, BF's snapshot id (mxFrame, salts) is (0,0,0) before and after.
+  - The superlock connections' close ran BF's PASSIVE region checkpoint
+    (`sqlite3BfBtreeCloseCheckpoint`).  Its read transaction ran recovery and rewrote the
+    header.  So the surviving connection saw no "changed", never reached
+    `sqlite3WalBfDbChanged`, and kept serving the old database's records, `sqlite_master`
+    included.
+  - Fix (`src/btree.c`): close does no checkpoint when its log is empty and no deferred
+    commit is pending, as stock's non-last close.  NOT `nLog<=nCkpt`: stock's backfill
+    counts record frames as backfilled though no page holds them, and that version kept
+    walbak-4.x.6's log.
+  - superlock-4.1 recorded, class A (one 64 B record frame = 4 frame slots).
+- **True baseline measured:** stock built with the thesis flags
+  (`-DSQLITE_OMIT_BF_CACHE -DSQLITE_OMIT_CONCURRENT`, `build-test-stock-noconc/`).
+  - Result: 4 errors / 329,411 tests, all in concurrent9.  The script has no
+    `ifcapable concurrent` guard.
+  - Owner: report concurrent9 as the shared baseline, and leave the upstream test as is.
+- **Error deviations (owner decision):** `::bf_deviation_error(name)` in
+  `test/bf/deviations.tcl`, checked in `tester.tcl`'s error branch, holds BF's exact error
+  message.
+  - Recorded: walcksum's 16 (class B, the fixed-frame helper's Tcl errors) and exclusive2
+    2.4/2.6/2.7 (class F, "malformed" instead of a resident stale cache).
+  - Caveat: walcksum is now 70/95 deviations, so it no longer checks BF's checksums.
+- **Suite: 1 error / 329,523 tests (concurrent9-1.3), against stock's 4 with the same
+  flags.**  gate --full 60/60 with the btree.c change.

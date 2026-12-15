@@ -16,3 +16,4 @@ leak-*
 /build-test-noconc/
 /build-test-memdbg/
 /build-test-o0/
+/build-test-stock-noconc/

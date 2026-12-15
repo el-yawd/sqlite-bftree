@@ -55,8 +55,9 @@ tests should check BF's behaviour rather than keep failing.  The mechanism:
   reported as "Ok (BF deviation, class X)".  Any other result fails, with
   "BF deviation recorded but the result changed", so a later change in BF's
   behaviour is still caught.
-- Never covered: crashes, leaks, hangs and `Error:` aborts.  Those have no
-  result to compare, and they keep failing.
+- Never covered: crashes, leaks and hangs.  `Error:` aborts were also excluded
+  until 2026-12-15; a deterministic error can now be recorded by its exact
+  message (`::bf_deviation_error`, see below).
 - Generated from a recording run (`BF_DEV_RECORD=file` makes each failing
   do_test append `{name result expected}`).  Only reviewed classes are
   included: 415 entries in classes A-H plus L (stated limit) and W
@@ -66,17 +67,58 @@ tests should check BF's behaviour rather than keep failing.  The mechanism:
 - dbstatus's schema-memory figures differ between standalone and testrunner,
   so they are recorded under testrunner, the official runner.
 
-### What still fails with the deviations in place (2026-10-30)
+### What still fails with the deviations in place (2026-12-15)
 
 | script | why | counted as |
 |---|---|---|
-| walcksum (16) | class B: the fixed-frame helper raises Tcl errors on BF's variable-length record frames | Error: |
-| superlock (5: 4.1, 6.7, 6.8, 6.14, 6.15) | file-swap section (round 5); excluded from the deviations | open |
-| exclusive2 (3: 2.4, 2.6, 2.7) | class F: the test zeroes 10 KB of the file under an exclusive lock and expects the cache to keep answering; BF keeps no leaf resident, re-reads it and reports the damage ("malformed") | Error: |
-| concurrent9 (1) | out of scope, BEGIN CONCURRENT (SQLITE_PROTOCOL) | open |
+| concurrent9 (1: 1.3) | **not a BF failure**: stock built with the same `-DSQLITE_OMIT_CONCURRENT` fails it too (4 errors: 1.3 SQLITE_PROTOCOL, 1.4, 2.4.2, 2.7.2).  The script, like concurrent7, has no `ifcapable concurrent` guard, and `BEGIN CONCURRENT` still parses in that build | shared baseline |
 
-Resolved on 2026-10-30 (round 8): tkt3457, pager1, io, exclusive, sharedA
-(the hang) and walprotocol2 (the teardown crash).
+**The thesis build's true baseline is stock with the same flags**
+(`build-test-stock-noconc`, `OPTIONS="-DSQLITE_OMIT_BF_CACHE -DSQLITE_OMIT_CONCURRENT"`):
+4 errors / 329,411 tests, all in concurrent9.  BF: 1 error / 329,523, the
+same script.  No BF failure is left outside that baseline.
+
+**Error deviations** (owner, 2026-12-15): walcksum (16, class B) and
+exclusive2 2.4/2.6/2.7 (3, class F) abort with a deterministic Tcl error, which
+the result mechanism could not record.  `::bf_deviation_error(name)` holds
+BF's exact error message.  Such a test passes only when its script raises
+exactly that message: any other error fails ("BF error deviation recorded
+but the error changed"), and so does a result matching neither.  Crashes,
+leaks and hangs are still never covered.  Caveat: with these entries, 70 of
+walcksum's 95 tests are deviations, so walcksum no longer checks BF's
+checksums.  BF's own codec test (gate `codec`) covers the record-frame
+codec.
+
+Resolved on 2026-12-15: superlock (6.7/6.8/6.14/6.15 natively; 4.1 recorded,
+class A).  Resolved on 2026-10-30 (round 8): tkt3457, pager1, io, exclusive,
+sharedA (the hang) and walprotocol2 (the teardown crash).
+
+### Round 9, 2026-12-15: superlock, a stale record cache after a file swap
+
+superlock 6.x swaps two WAL databases under a superlock, which zeroes the
+wal-index header, so the connections still open run recovery and see
+"changed".  With both logs empty, BF's snapshot id (mxFrame, salts) is
+(0,0,0) before and after the swap.  Recovery's `sqlite3WalBfDbChanged` would
+have forced the record cache's rebuild, but it never ran in the connection
+that needed it:
+- the superlock's own connections close before the test reads;
+- their close ran BF's PASSIVE region checkpoint
+  (`sqlite3BfBtreeCloseCheckpoint`), which opens a read transaction;
+- that ran recovery on the zeroed header and rewrote it, so the surviving
+  connection found a valid, unchanged header.  It kept serving the old
+  database's cached records, `sqlite_master` rows included (hence "no such
+  table" for the swapped-in schema).
+
+Stock's close of a connection that is not the last never touches the
+wal-index.  So BF's close now skips the checkpoint entirely when its log is
+empty and no deferred commit is pending.  The test is an empty log, and
+deliberately not "nothing to backfill": stock's backfill counts record
+frames as backfilled though no page holds them, so only the region
+checkpoint covers them.  The first attempt used nLog<=nCkpt; it kept
+walbak-4.x.6's log, because sqlite3WalClose saw it uncovered.
+
+superlock-4.1 counts the frame slots of one 64-byte record frame (4) where
+stock counts one 1 KiB page frame: recorded, class A.
 
 ## Progress
 
@@ -91,6 +133,8 @@ Resolved on 2026-10-30 (round 8): tkt3457, pager1, io, exclusive, sharedA
 | 2026-10-26 | rounds 6-7 (`884688827`, `136a95804`): no empty region, recovery CKPT lock, auto-checkpoint rule | **447** | **47** (sharedA still hangs) |
 | 2026-10-26 | documented deviations checked by exact value (`65dbbacb2`, 415 entries; dbstatus re-recorded under testrunner) | **36** | **10** (329,514 tests; sharedA still hangs) |
 | 2026-10-30 | round 8: writes buffer only in WAL mode; BF hint allocations benign; stock WRITE-lock order and wait without BEGIN CONCURRENT; 31 stale deviations pruned (384 left) | **25** | **4** (329,523 tests, 39 s; no hang) |
+| 2026-12-15 | round 9: close skips the region checkpoint on an empty log (superlock 6.x); superlock-4.1 recorded (385 entries).  Stock with the same OMIT_CONCURRENT flag: 4 errors, all concurrent9 | **20** | **3** (329,523 tests; concurrent9 fails on stock too) |
+| 2026-12-15 | error deviations (owner): walcksum 16 (B) + exclusive2 3 (F) recorded by exact message, 19 entries | **1** | **1** (concurrent9, shared with stock built with the same flags: 4 errors) |
 
 ### Round 8, 2026-10-30: rollback-journal writes and BEGIN CONCURRENT leftovers
 

@@ -15130,6 +15130,21 @@ int sqlite3BfBtreeCloseCheckpoint(Btree *p){
   ** stale count only means the region checkpoint below runs instead -- never
   ** an unsafe close. */
   sqlite3PagerBfLogCounts(p->pBt->pPager, &nLog, &nCkpt);
+  if( nLog<=0 && !sqlite3BfBtreeGroupPending(p) ){
+    /* An empty log and nothing only memory holds: nothing to cover, so no
+    ** checkpoint at all, as stock's close.  The region checkpoint below
+    ** opens a read transaction, and a read transaction can run recovery: on
+    ** a wal-index another process zeroed after replacing the files
+    ** (superlock 6.7, the log empty on both sides), that recovery rewrote
+    ** the header, so the connections still open never saw "changed" and
+    ** kept serving the replaced database from their record caches.
+    ** NOT nLog<=nCkpt: stock's backfill counts record frames backfilled
+    ** though no page holds them, and only the region checkpoint covers them
+    ** (walbak-4.x.6: the log would be kept).  A stale empty view is safe:
+    ** sqlite3WalClose re-reads the header and keeps a log it does not see
+    ** covered. */
+    return SQLITE_OK;
+  }
   if( nLog>nCkpt && sqlite3PagerBfLockLast(p->pBt->pPager) ){
     rc = sqlite3BfBtreeMergeAll(p);
   }

@@ -109,6 +109,7 @@ set ::bf_deviation(rdonly-1.4) {{0 {}} {1 {attempt to write a readonly database}
 set ::bf_deviation(rdonly-1.5) {{0 {1 2 2}} {0 {1 2}} E}
 set ::bf_deviation(rdonly-1.6) {{0 {}} {1 {attempt to write a readonly database}} E}
 set ::bf_deviation(sync2-1.9) {{2 0 6 6} {2 0 3 3} A}
+set ::bf_deviation(superlock-4.1) {{0 4 4} {0 1 1} A}
 set ::bf_deviation(unixexcl-3.2.7) {{0 12 12} {0 7 7} A}
 set ::bf_deviation(wal-10.1.12) {{0 {0 10 7}} {0 {0 7 7}} A}
 set ::bf_deviation(wal-10.1.14) {{0 {0 11 7}} {0 {0 8 7}} A}
@@ -398,3 +399,34 @@ set ::bf_deviation(walvfs-1.0) {{wal 0 8 8} {wal 0 5 5} A}
 set ::bf_deviation(walvfs-1.2) {{0 6 6} {0 4 4} A}
 set ::bf_deviation(walvfs-5.3) {{25 100 100 100} {24 100 100 100} A}
 set ::bf_deviation(walvfs-8.3) {{0 8 8 21} {0 5 5 21} A}
+
+# Error deviations (owner, 2026-12-15): tests where BF raises an error that is
+# deterministic and explained.  Entry: {BF's exact error message} {stock's
+# expected result} class.  Such a test passes only when its script raises
+# exactly this message; any other error fails, and so does a result that
+# matches neither.  Crashes, leaks and hangs stay uncovered.
+#   walcksum (B): log_checksum_calc walks fixed-size frames (wal_file_size),
+#     so on BF's variable-length record frames it reads past the file and
+#     its binary scan sets no variable.
+#   exclusive2-2.x (F): the test zeroes 10 KB of the file under an exclusive
+#     lock and expects the page cache to keep answering; BF keeps no table
+#     leaf resident, re-reads the zeroed leaf and reports the damage.
+set ::bf_deviation_error(walcksum-1.big.2.5) {{can't read "expect1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.big.2.6) {{can't read "c1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.big.5.7) {{can't read "expect1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.big.5.8) {{can't read "c1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.big.7.7) {{can't read "expect1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.big.7.8) {{can't read "c1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.big.7.9) {{can't read "c1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.big.7.10) {{can't read "c1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.little.2.5) {{can't read "expect1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.little.2.6) {{can't read "c1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.little.5.7) {{can't read "expect1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.little.5.8) {{can't read "c1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.little.7.7) {{can't read "expect1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.little.7.8) {{can't read "c1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.little.7.9) {{can't read "c1": no such variable} 1 B}
+set ::bf_deviation_error(walcksum-1.little.7.10) {{can't read "c1": no such variable} 1 B}
+set ::bf_deviation_error(exclusive2-2.4) {{database disk image is malformed} {64 \$::sig} F}
+set ::bf_deviation_error(exclusive2-2.6) {{database disk image is malformed} {64 \$::sig} F}
+set ::bf_deviation_error(exclusive2-2.7) {{database disk image is malformed} {64 \$::sig} F}
