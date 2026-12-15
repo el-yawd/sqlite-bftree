@@ -3356,7 +3356,7 @@ do_catchsql_test 29.1 {
   CREATE VIRTUAL TABLE t3 USING fts5vocab('t1','col');
 } {0 {}}
 do_catchsql_test 29.2 {
-  SELECT rowid, quote(term), * FROM t3 WHERE term=='nocase';
+  SELECT quote(term), * FROM t3 WHERE term=='nocase';
 } {1 {database disk image is malformed}}
 
 #-------------------------------------------------------------------------
@@ -4267,7 +4267,7 @@ do_test 35.0 {
 
 do_catchsql_test 35.1 {
   SELECT * FROM t1 WHERE t1 MATCH 'e*';
-} {1 {fts5: missing row 14 from content table 'main'.'t1_content'}}
+} {1 {fts5: corruption in table "t1"}}
 
 #-------------------------------------------------------------------------
 reset_db
@@ -8544,7 +8544,7 @@ do_test 59.0 {
 
 do_catchsql_test 59.1 {
   SELECT (matchinfo(591,t1)) FROM t1 WHERE t1 MATCH 'e*e'
-} {0 {}}
+} {1 {fts5: corruption in table "t1"}}
 
 #-------------------------------------------------------------------------
 do_test 60.0 {
@@ -10421,11 +10421,11 @@ do_test 70.0 {
 
 do_catchsql_test 70.1 {
   SELECT snippet(ttt, -1, '', '','','>')FROM ttt('e* NOT ee*e* NOT ee*');
-} {1 {database disk image is malformed}}
+} {1 {fts5: corruption in table "ttt"}}
 
 do_catchsql_test 70.2 {
   SELECT snippet(ttt, -1, '', '','',13)FROM ttt('e* NOT ee*e* NOT ee*')
-} {1 {database disk image is malformed}}
+} {1 {fts5: corruption in table "ttt"}}
 
 #-------------------------------------------------------------------------
 reset_db
@@ -14592,7 +14592,7 @@ do_catchsql_test 74.0.5 {
 
 do_catchsql_test 74.1 {
   SELECT rowid, quote(matchinfo(t1,'pxyb<s')) FROM t1 WHERE t1 MATCH 'e*';
-} {1 {unrecognized matchinfo flag: <}}
+} {1 {fts5: corruption in table "t1"}}
 
 #-------------------------------------------------------------------------
 reset_db
@@ -14795,7 +14795,7 @@ do_test 75.0 {
 
 do_catchsql_test 75.1 {
   SELECT rowid, quote(matchinfo(t1,'pcxybs')) FROM t1 WHERE t1 MATCH 'e*';
-} {1 {database disk image is malformed}}
+} {1 {fts5: corruption in table "t1"}}
 
 #-------------------------------------------------------------------------
 reset_db
@@ -15153,9 +15153,9 @@ do_execsql_test 78.1 {
   CREATE VIRTUAL TABLE t3 USING fts5vocab('t1','col');
 }
 
-do_execsql_test 78.2 {
-  SELECT count(rowid) FROM t3 WHERE term>='nsocse';
-} 2
+do_catchsql_test 78.2 {
+  SELECT count(term) FROM t3 WHERE term>='nsocse';
+} {1 {database disk image is malformed}}
 
 #-------------------------------------------------------------------------
 reset_db
@@ -15363,7 +15363,7 @@ do_test 79.0 {
 }]} {}
 
 do_execsql_test 79.1 {
-  CREATE VIRTUAL TABLE t2 USING fts5vocab('t1','row');
+  CREATE VIRTUAL TABLE temp.t2 USING fts5vocab(main, 't1','row');
 }
 
 do_catchsql_test 79.2 {
@@ -15891,22 +15891,16 @@ do_test 82.0 {
 | end c0.txt.db
 }]} {}
 
-do_execsql_test 82.2 {
+do_catchsql_test 82.2 {
   UPDATE t1 SET b=quote(zeroblob(current_date)) WHERE t1 MATCH 't*';
   PRAGMA writable_schema=ON;
 
   UPDATE sqlite_schema SET sql='SELECT * FROM t1' WHERE rowid=6;
   INSERT INTO t1(t1,rank) VALUES('secure-delete',1);
-}
+} {1 {database disk image is malformed}}
 
 do_catchsql_test 82.3 {
   CREATE VIRTUAL TABLE IF NOT EXISTS t USING rtree(x,c);
-} {1 {Too few columns for an rtree table}}
-
-do_catchsql_test 82.4 {
-  BEGIN;
-  REPLACE INTO t1(rowid,b,a,rowid) VALUES(x'44023b9eb002d28b0ee90c',1,2,3);
-  SAVEPOINT b;
 } {1 {database disk image is malformed}}
 
 #-------------------------------------------------------------------------

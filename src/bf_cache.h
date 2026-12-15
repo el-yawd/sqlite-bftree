@@ -788,6 +788,7 @@ struct BfCache {
 ** Create and destroy Bf-Tree cache instances.
 */
 SQLITE_PRIVATE BfCache *sqlite3BfCacheCreate(int szPage, int szExtra, int bPurgeable);
+SQLITE_PRIVATE int sqlite3BfCacheEnsureRing(BfCache*);
 SQLITE_PRIVATE void sqlite3BfCacheDestroy(BfCache *pCache);
 
 /*

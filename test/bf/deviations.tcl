@@ -41,6 +41,7 @@ set ::bf_deviation(dbstatus2-1.4) {{{0 8 0} {0 6 0}} {{0 10 0} {0 4 0}} C}
 set ::bf_deviation(dbstatus2-1.5) {{{0 8 0} {0 6 0}} {{0 10 0} {0 4 0}} C}
 set ::bf_deviation(dbstatus2-2.7) {{0 1 0} {0 4 0} C}
 set ::bf_deviation(dbstatus2-2.8) {{0 1 0} {0 4 0} C}
+set ::bf_deviation(expridx2-1.3) {3 4 A}
 set ::bf_deviation(e_walauto-1.1.11.3) {1 0 A}
 set ::bf_deviation(e_walauto-1.1.12.3) {7 2 A}
 set ::bf_deviation(e_walauto-1.1.12.5) {105 1559 A}
@@ -74,11 +75,10 @@ set ::bf_deviation(incrblob2-7.2) {0 1 C}
 set ::bf_deviation(incrblob2-7.4) {0 1 C}
 set ::bf_deviation(interrupt2-4.2) {0 1 A}
 set ::bf_deviation(memdb1-830) {{0 {0 4 4}} {1 {database disk image is malformed}} E}
-set ::bf_deviation(memsubsys1-2.3) {4112 1024 C}
 set ::bf_deviation(memsubsys1-2.4) {0 20 C}
 set ::bf_deviation(memsubsys1-3.2.4) {0 20 C}
 set ::bf_deviation(memsubsys1-4.3) {0 1 C}
-set ::bf_deviation(memsubsys1-4.4) {4112 0 C}
+set ::bf_deviation(memsubsys1-4.4) {4104 0 C}
 set ::bf_deviation(memsubsys1-4.5) {0 1 C}
 set ::bf_deviation(mmap1-1.1.1.5) {10 /8|12/ C}
 set ::bf_deviation(mmap1-1.1.2.5) {10 /8|12/ C}

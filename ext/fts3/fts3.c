@@ -302,11 +302,11 @@
   SQLITE_EXTENSION_INIT1
 #endif
 
-typedef struct Fts3HashWrapper Fts3HashWrapper;
-struct Fts3HashWrapper {
-  Fts3Hash hash;                  /* Hash table */
-  int nRef;                       /* Number of pointers to this object */
-};
+
+/*
+** Assume any b-tree layer with more levels than this is corrupt.
+*/
+#define FTS3_MAX_BTREE_HEIGHT 48
 
 static int fts3EvalNext(Fts3Cursor *pCsr);
 static int fts3EvalStart(Fts3Cursor *pCsr);
@@ -483,11 +483,14 @@ void sqlite3Fts3Dequote(char *z){
 ** Read a single varint from the doclist at *pp and advance *pp to point
 ** to the first byte past the end of the varint.  Add the value of the varint
 ** to *pVal.
+**
+** The addition is done using unsigned arithmetic, as a corrupt record
+** may contain values that cause signed overflow.
 */
 static void fts3GetDeltaVarint(char **pp, sqlite3_int64 *pVal){
   sqlite3_int64 iVal;
   *pp += sqlite3Fts3GetVarint(*pp, &iVal);
-  *pVal += iVal;
+  *pVal = (sqlite3_int64)((sqlite3_uint64)*pVal + (sqlite3_uint64)iVal);
 }
 
 /*
@@ -527,6 +530,17 @@ static int fts3DisconnectMethod(sqlite3_vtab *pVtab){
 
   assert( p->nPendingData==0 );
   assert( p->pSegments==0 );
+
+  /* Remove this table from the list of connected tables, if it was ever
+  ** added to it.  */
+  if( p->pWrapper ){
+    Fts3Table **pp;
+    for(pp=&p->pWrapper->pTabList; *pp!=p; pp=&(*pp)->pNextTab){
+      assert( *pp );
+    }
+    *pp = p->pNextTab;
+    p->pWrapper = 0;
+  }
 
   /* Free any prepared statements held */
   sqlite3_finalize(p->pSeekStmt);
@@ -890,6 +904,7 @@ static char *fts3ReadExprList(Fts3Table *p, const char *zFunc, int *pRc){
       zFunction = "";
     }else{
       zFree = zFunction = fts3QuoteId(zFunc);
+      if( zFunction==0 ) *pRc = SQLITE_NOMEM;
     }
     fts3Appendf(pRc, &zRet, "docid");
     for(i=0; i<p->nColumn; i++){
@@ -946,6 +961,7 @@ static char *fts3WriteExprList(Fts3Table *p, const char *zFunc, int *pRc){
     zFunction = "";
   }else{
     zFree = zFunction = fts3QuoteId(zFunc);
+    if( zFunction==0 ) *pRc = SQLITE_NOMEM;
   }
   fts3Appendf(pRc, &zRet, "?");
   for(i=0; i<p->nColumn; i++){
@@ -1124,7 +1140,10 @@ static int fts3ContentColumns(
     ** nul-terminator byte.  */
     nCol = sqlite3_column_count(pStmt);
     for(i=0; i<nCol; i++){
+      /* This call to sqlite3_column_name() cannot fail, as no conversion
+      ** between encodings, and therefore no malloc() call, is required. */
       const char *zCol = sqlite3_column_name(pStmt, i);
+      assert( zCol );
       nStr += strlen(zCol) + 1;
     }
 
@@ -1137,6 +1156,7 @@ static int fts3ContentColumns(
       for(i=0; i<nCol; i++){
         const char *zCol = sqlite3_column_name(pStmt, i);
         int n = (int)strlen(zCol)+1;
+        assert( zCol );           /* no malloc() required, cannot fail */
         memcpy(p, zCol, n);
         azCol[i] = p;
         p += n;
@@ -1538,7 +1558,11 @@ fts3_init_out:
       pTokenizer->pModule->xDestroy(pTokenizer);
     }
   }else{
+    Fts3HashWrapper *pWrapper = (Fts3HashWrapper*)pAux;
     assert( p->pSegments==0 );
+    p->pWrapper = pWrapper;
+    p->pNextTab = pWrapper->pTabList;
+    pWrapper->pTabList = p;
     *ppVTab = &p->base;
   }
   return rc;
@@ -1845,10 +1869,14 @@ static int fts3CursorSeek(sqlite3_context *pContext, Fts3Cursor *pCsr){
       }else{
         pTab->bLock--;
         rc = sqlite3_reset(pCsr->pStmt);
-        if( rc==SQLITE_OK && ((Fts3Table *)pCsr->base.pVtab)->zContentTbl==0 ){
-          /* If no row was found and no error has occurred, then the %_content
-          ** table is missing a row that is present in the full-text index.
-          ** The data structures are corrupt.  */
+        if( rc==SQLITE_OK 
+         && pTab->zContentTbl==0 
+         && pCsr->nWrite==pTab->nWrite 
+        ){
+          /* Unless the table has been written since the query started, if no
+          ** row was found and no error has occurred, then the %_content table
+          ** is missing a row that is present in the full-text index. 
+          ** Corruption.  */
           rc = FTS_CORRUPT_VTAB;
           pCsr->isEof = 1;
         }
@@ -2018,7 +2046,11 @@ static int fts3SelectLeaf(
   assert( piLeaf || piLeaf2 );
 
   fts3GetVarint32(zNode, &iHeight);
-  rc = fts3ScanInteriorNode(zTerm, nTerm, zNode, nNode, piLeaf, piLeaf2);
+  if( iHeight>FTS3_MAX_BTREE_HEIGHT ){
+    rc = FTS_CORRUPT_VTAB;
+  }else{
+    rc = fts3ScanInteriorNode(zTerm, nTerm, zNode, nNode, piLeaf, piLeaf2);
+  }
   assert_fts3_nc( !piLeaf2 || !piLeaf || rc!=SQLITE_OK || (*piLeaf<=*piLeaf2) );
 
   if( rc==SQLITE_OK && iHeight>1 ){
@@ -2063,8 +2095,13 @@ static void fts3PutDeltaVarint(
   sqlite3_int64 iVal              /* Write this value to the list */
 ){
   assert_fts3_nc( iVal-*piPrev > 0 || (*piPrev==0 && iVal==0) );
-  *pp += sqlite3Fts3PutVarint(*pp, iVal-*piPrev);
-  *piPrev = iVal;
+  if( iVal-(*piPrev)>=0 ){
+    /* Refuse to write a negative delta integer. This only happens with a 
+    ** corrupt db (see the assert above) and can cause buffer overwrites
+    ** in some cases.  */
+    *pp += sqlite3Fts3PutVarint(*pp, iVal-*piPrev);
+    *piPrev = iVal;
+  }
 }
 
 /*
@@ -2223,21 +2260,30 @@ static int fts3PoslistMerge(
   char *p = *pp;
   char *p1 = *pp1;
   char *p2 = *pp2;
+  int iPrevCol1 = 0;   /* Last column consumed from pp1 */
+  int iPrevCol2 = 0;   /* Last column consumed from pp2 */
 
+  /* The code below assumes that, within each input list, column numbers
+  ** are strictly increasing and, within each column, positions are
+  ** strictly increasing. If not, the output may be larger than the
+  ** caller has allowed for (e.g. fts3EvalNearTrim(), which writes the
+  ** output over the input). So treat any violation as corruption. A
+  ** column number of 0x7fffffff is also rejected, as that value is used
+  ** internally to mean end-of-list.  */
   while( *p1 || *p2 ){
     int iCol1;         /* The current column index in pp1 */
     int iCol2;         /* The current column index in pp2 */
 
-    if( *p1==POS_COLUMN ){ 
+    if( *p1==POS_COLUMN ){
       fts3GetVarint32(&p1[1], &iCol1);
-      if( iCol1==0 ) return FTS_CORRUPT_VTAB;
+      if( iCol1<=iPrevCol1 || iCol1==0x7fffffff ) return FTS_CORRUPT_VTAB;
     }
     else if( *p1==POS_END ) iCol1 = 0x7fffffff;
     else iCol1 = 0;
 
     if( *p2==POS_COLUMN ){
       fts3GetVarint32(&p2[1], &iCol2);
-      if( iCol2==0 ) return FTS_CORRUPT_VTAB;
+      if( iCol2<=iPrevCol2 || iCol2==0x7fffffff ) return FTS_CORRUPT_VTAB;
     }
     else if( *p2==POS_END ) iCol2 = 0x7fffffff;
     else iCol2 = 0;
@@ -2249,6 +2295,7 @@ static int fts3PoslistMerge(
       int n = fts3PutColNumber(&p, iCol1);
       p1 += n;
       p2 += n;
+      iPrevCol1 = iPrevCol2 = iCol1;
 
       /* At this point, both p1 and p2 point to the start of column-lists
       ** for the same column (the column with index iCol1 and iCol2).
@@ -2265,21 +2312,28 @@ static int fts3PoslistMerge(
         break;
       }
       do {
-        fts3PutDeltaVarint(&p, &iPrev, (i1<i2) ? i1 : i2); 
+        sqlite3_int64 iOld1 = i1;
+        sqlite3_int64 iOld2 = i2;
+        fts3PutDeltaVarint(&p, &iPrev, (i1<i2) ? i1 : i2);
         iPrev -= 2;
         if( i1==i2 ){
           fts3ReadNextPos(&p1, &i1);
           fts3ReadNextPos(&p2, &i2);
+          if( i1<=iOld1 || i2<=iOld2 ) return FTS_CORRUPT_VTAB;
         }else if( i1<i2 ){
           fts3ReadNextPos(&p1, &i1);
+          if( i1<=iOld1 ) return FTS_CORRUPT_VTAB;
         }else{
           fts3ReadNextPos(&p2, &i2);
+          if( i2<=iOld2 ) return FTS_CORRUPT_VTAB;
         }
       }while( i1!=POSITION_LIST_END || i2!=POSITION_LIST_END );
     }else if( iCol1<iCol2 ){
+      iPrevCol1 = iCol1;
       p1 += fts3PutColNumber(&p, iCol1);
       fts3ColumnlistCopy(&p, &p1);
     }else{
+      iPrevCol2 = iCol2;
       p2 += fts3PutColNumber(&p, iCol2);
       fts3ColumnlistCopy(&p, &p2);
     }
@@ -2291,6 +2345,13 @@ static int fts3PoslistMerge(
   *pp2 = p2 + 1;
   return SQLITE_OK;
 }
+
+/*
+** Return true if X, a value read from a position list before 2 has been
+** subtracted from it, is in range. i.e. if (X-2) is a valid 32-bit token
+** position.
+*/
+#define FTS3_POSVAL_OK(X) ((X)>=2 && (X)<=((sqlite3_int64)0x7fffffff+2))
 
 /*
 ** This function is used to merge two position lists into one. When it is
@@ -2359,9 +2420,14 @@ static int fts3PoslistPhraseMerge(
         p += sqlite3Fts3PutVarint(p, iCol1);
       }
 
-      fts3GetDeltaVarint(&p1, &iPos1); iPos1 -= 2;
-      fts3GetDeltaVarint(&p2, &iPos2); iPos2 -= 2;
-      if( iPos1<0 || iPos2<0 ) break;
+      /* Positions are 32-bit values. If one is out of range, the record is
+      ** corrupt. Checking this (before subtracting 2) also guarantees that
+      ** expressions like (iPos1+nToken) below cannot overflow.  */
+      fts3GetDeltaVarint(&p1, &iPos1);
+      fts3GetDeltaVarint(&p2, &iPos2);
+      if( !FTS3_POSVAL_OK(iPos1) || !FTS3_POSVAL_OK(iPos2) ) break;
+      iPos1 -= 2;
+      iPos2 -= 2;
 
       while( 1 ){
         if( iPos2==iPos1+nToken 
@@ -2375,10 +2441,14 @@ static int fts3PoslistPhraseMerge(
         }
         if( (!isSaveLeft && iPos2<=(iPos1+nToken)) || iPos2<=iPos1 ){
           if( (*p2&0xFE)==0 ) break;
-          fts3GetDeltaVarint(&p2, &iPos2); iPos2 -= 2;
+          fts3GetDeltaVarint(&p2, &iPos2);
+          if( !FTS3_POSVAL_OK(iPos2) ) break;
+          iPos2 -= 2;
         }else{
           if( (*p1&0xFE)==0 ) break;
-          fts3GetDeltaVarint(&p1, &iPos1); iPos1 -= 2;
+          fts3GetDeltaVarint(&p1, &iPos1);
+          if( !FTS3_POSVAL_OK(iPos1) ) break;
+          iPos1 -= 2;
         }
       }
 
@@ -3333,6 +3403,7 @@ static int fts3FilterMethod(
 
   /* In case the cursor has been used before, clear it now. */
   fts3ClearCursor(pCsr);
+  pCsr->nWrite = p->nWrite;
 
   /* Set the lower and upper bounds on docids to return */
   pCsr->iMinDocid = fts3DocidRange(pDocidGe, SMALLEST_INT64);
@@ -3365,7 +3436,9 @@ static int fts3FilterMethod(
       return rc;
     }
 
+    p->bLock++;
     rc = fts3EvalStart(pCsr);
+    p->bLock--;
     sqlite3Fts3SegmentsClose(p);
     if( rc!=SQLITE_OK ) return rc;
     pCsr->pNextId = pCsr->aDoclist;
@@ -3704,12 +3777,13 @@ static void fts3SnippetFunc(
   int nVal,                       /* Size of apVal[] array */
   sqlite3_value **apVal           /* Array of arguments */
 ){
+  Fts3Table *pTab = 0;
   Fts3Cursor *pCsr;               /* Cursor handle passed through apVal[0] */
   const char *zStart = "<b>";
   const char *zEnd = "</b>";
   const char *zEllipsis = "<b>...</b>";
-  int iCol = -1;
-  int nToken = 15;                /* Default number of tokens in snippet */
+  i64 iCol = -1;
+  i64 nToken = 15;                /* Default number of tokens in snippet */
 
   /* There must be at least one argument passed to this function (otherwise
   ** the non-overloaded version would have been called instead of this one).
@@ -3722,11 +3796,12 @@ static void fts3SnippetFunc(
     return;
   }
   if( fts3FunctionArg(pContext, "snippet", apVal[0], &pCsr) ) return;
+  pTab = (Fts3Table *)pCsr->base.pVtab;
 
   switch( nVal ){
-    case 6: nToken = sqlite3_value_int(apVal[5]);
+    case 6: nToken = sqlite3_value_int64(apVal[5]);
             /* no break */ deliberate_fall_through
-    case 5: iCol = sqlite3_value_int(apVal[4]);
+    case 5: iCol = sqlite3_value_int64(apVal[4]);
             /* no break */ deliberate_fall_through
     case 4: zEllipsis = (const char*)sqlite3_value_text(apVal[3]);
             /* no break */ deliberate_fall_through
@@ -3736,9 +3811,12 @@ static void fts3SnippetFunc(
   }
   if( !zEllipsis || !zEnd || !zStart ){
     sqlite3_result_error_nomem(pContext);
-  }else if( nToken==0 ){
+  }else if( nToken==0 || iCol>=pTab->nColumn ){
     sqlite3_result_text(pContext, "", -1, SQLITE_STATIC);
   }else if( SQLITE_OK==fts3CursorSeek(pContext, pCsr) ){
+    if( iCol<0 ) iCol = -1;
+    if( nToken<-64 ) nToken = -64;
+    if( nToken>64 ) nToken = 64;
     sqlite3Fts3Snippet(pContext, pCsr, zStart, zEnd, zEllipsis, iCol, nToken);
   }
 }
@@ -4069,13 +4147,39 @@ static void hashDestroy(void *p){
   Fts3HashWrapper *pHash = (Fts3HashWrapper *)p;
   pHash->nRef--;
   if( pHash->nRef<=0 ){
+    assert( pHash->pTabList==0 );
     sqlite3Fts3HashClear(&pHash->hash);
     sqlite3_free(pHash);
   }
 }
 
 /*
-** The fts3 built-in tokenizers - "simple", "porter" and "icu"- are 
+** Register an SQL function that uses the tokenizer hash table pHash as its
+** user-data pointer. The new function holds a reference to the hash table,
+** which is released by hashDestroy() when the function is deleted or if
+** this call fails.
+**
+** The Fts3Hash object passed as the fifth argument must be the "hash" member
+** of an Fts3HashWrapper object. Since it is the first member of that
+** structure, the pointer may be cast to (Fts3HashWrapper*).
+*/
+int sqlite3Fts3CreateHashFunction(
+  sqlite3 *db,                    /* Database connection */
+  const char *zName,              /* Name of SQL function */
+  int nArg,                       /* Number of arguments */
+  int eTextRep,                   /* Text encoding and function flags */
+  Fts3Hash *pHash,                /* Tokenizer hash table */
+  void (*xFunc)(sqlite3_context*,int,sqlite3_value**)  /* Implementation */
+){
+  Fts3HashWrapper *pWrapper = (Fts3HashWrapper*)pHash;
+  pWrapper->nRef++;
+  return sqlite3_create_function_v2(
+      db, zName, nArg, eTextRep, (void*)pWrapper, xFunc, 0, 0, hashDestroy
+  );
+}
+
+/*
+** The fts3 built-in tokenizers - "simple", "porter" and "icu"- are
 ** implemented in files fts3_tokenizer1.c, fts3_porter.c and fts3_icu.c
 ** respectively. The following three forward declarations are for functions
 ** declared in these files used to retrieve the respective implementations.
@@ -4122,19 +4226,18 @@ int sqlite3Fts3Init(sqlite3 *db){
   if( rc!=SQLITE_OK ) return rc;
 #endif
 
-  rc = sqlite3Fts3InitAux(db);
-  if( rc!=SQLITE_OK ) return rc;
-
   sqlite3Fts3SimpleTokenizerModule(&pSimple);
   sqlite3Fts3PorterTokenizerModule(&pPorter);
 
-  /* Allocate and initialize the hash-table used to store tokenizers. */
+  /* Allocate and initialize the hash-table used to store tokenizers. The
+  ** reference held by this function is released before it returns. */
   pHash = sqlite3_malloc(sizeof(Fts3HashWrapper));
   if( !pHash ){
     rc = SQLITE_NOMEM;
   }else{
     sqlite3Fts3HashInit(&pHash->hash, FTS3_HASH_STRING, 1);
-    pHash->nRef = 0;
+    pHash->nRef = 1;
+    pHash->pTabList = 0;
   }
 
   /* Load the built-in tokenizers into the hash table */
@@ -4185,16 +4288,27 @@ int sqlite3Fts3Init(sqlite3 *db){
       pHash->nRef++;
       rc = sqlite3Fts3InitTok(db, (void *)pHash, hashDestroy);
     }
-    return rc;
+    if( rc==SQLITE_OK ){
+      pHash->nRef++;
+      rc = sqlite3Fts3InitAux(db, pHash, hashDestroy);
+    }
   }
 
-
-  /* An error has occurred. Delete the hash table and return the error code. */
-  assert( rc!=SQLITE_OK );
-  if( pHash ){
-    sqlite3Fts3HashClear(&pHash->hash);
-    sqlite3_free(pHash);
+  /* If an error has occurred, remove any modules and functions registered
+  ** above. If this is a loadable extension, the shared library may be unloaded
+  ** as soon as this function returns, so they must not be left in place. */
+  if( rc!=SQLITE_OK ){
+    sqlite3_create_module(db, "fts3", 0, 0);
+    sqlite3_create_module(db, "fts4", 0, 0);
+    sqlite3_create_module(db, "fts3tokenize", 0, 0);
+    sqlite3_create_module(db, "fts4aux", 0, 0);
+    sqlite3_create_function(db, "fts3_tokenizer", 1, SQLITE_UTF8, 0, 0, 0, 0);
+    sqlite3_create_function(db, "fts3_tokenizer", 2, SQLITE_UTF8, 0, 0, 0, 0);
   }
+
+  /* Release the reference held by this function. If nothing else still holds
+  ** a reference, this deletes the hash table. */
+  if( pHash ) hashDestroy(pHash);
   return rc;
 }
 
@@ -4371,7 +4485,10 @@ static int fts3EvalDeferredPhrase(Fts3Cursor *pCsr, Fts3Phrase *pPhrase){
       char *pList;
       int nList;
       int rc = sqlite3Fts3DeferredTokenList(pDeferred, &pList, &nList);
-      if( rc!=SQLITE_OK ) return rc;
+      if( rc!=SQLITE_OK ){
+        sqlite3_free(aPoslist);
+        return rc;
+      }
 
       if( pList==0 ){
         sqlite3_free(aPoslist);
@@ -4418,18 +4535,25 @@ static int fts3EvalDeferredPhrase(Fts3Cursor *pCsr, Fts3Phrase *pPhrase){
       char *p1;
       char *p2;
       char *aOut;
+      i64 nAlloc;
 
+      /* The output of fts3PoslistPhraseMerge() with isSaveLeft==0 is a
+      ** subset of the positions in the right-hand list, p2. So size the
+      ** output buffer based on the size of that list. */
       if( nMaxUndeferred>iPrev ){
         p1 = aPoslist;
         p2 = pPhrase->doclist.pList;
         nDistance = nMaxUndeferred - iPrev;
+        nAlloc = pPhrase->doclist.nList;
       }else{
         p1 = pPhrase->doclist.pList;
         p2 = aPoslist;
         nDistance = iPrev - nMaxUndeferred;
+        nAlloc = nPoslist;
       }
+      nAlloc = nAlloc*2 + FTS3_BUFFER_PADDING;
 
-      aOut = (char *)sqlite3Fts3MallocZero(((i64)nPoslist)+FTS3_BUFFER_PADDING);
+      aOut = (char *)sqlite3Fts3MallocZero(nAlloc);
       if( !aOut ){
         sqlite3_free(aPoslist);
         return SQLITE_NOMEM;
@@ -4974,6 +5098,11 @@ static void fts3EvalTokenCosts(
   }
 }
 
+static void fts3StmtReset(int *pRc, sqlite3_stmt *pStmt){
+  int rc = sqlite3_reset(pStmt);
+  if( *pRc==SQLITE_OK ) *pRc = rc;
+}
+
 /*
 ** Determine the average document (row) size in pages. If successful,
 ** write this value to *pnPage and return SQLITE_OK. Otherwise, return
@@ -5017,15 +5146,16 @@ static int fts3EvalAverageDocsize(Fts3Cursor *pCsr, int *pnPage){
         a += sqlite3Fts3GetVarintBounded(a, pEnd, &nByte);
       }
     }
-    if( nDoc==0 || nByte==0 ){
-      sqlite3_reset(pStmt);
-      return FTS_CORRUPT_VTAB;
+    if( nDoc<=0 || nByte<=0 ){
+      rc = FTS_CORRUPT_VTAB;
+    }else{
+      pCsr->nDoc = nDoc;
+      pCsr->nRowAvg = (int)((((u64)nByte / (u64)nDoc) + p->nPgsz) / p->nPgsz);
+      if( pCsr->nRowAvg<=0 ){
+        rc = FTS_CORRUPT_VTAB;
+      }
     }
-
-    pCsr->nDoc = nDoc;
-    pCsr->nRowAvg = (int)(((nByte / nDoc) + p->nPgsz) / p->nPgsz);
-    assert( pCsr->nRowAvg>0 ); 
-    rc = sqlite3_reset(pStmt);
+    fts3StmtReset(&rc, pStmt);
   }
 
   *pnPage = pCsr->nRowAvg;
@@ -5767,6 +5897,7 @@ static void fts3EvalRestart(
       pPhrase->doclist.pNextDocid = 0;
       pPhrase->doclist.iDocid = 0;
       pPhrase->pOrPoslist = 0;
+      pPhrase->iOrDocid = 0;
     }
 
     pExpr->iDocid = 0;
@@ -5788,9 +5919,11 @@ int sqlite3Fts3MsrCancel(Fts3Cursor *pCsr, Fts3Expr *pExpr){
   if( pExpr->bEof==0 ){
     i64 iDocid = pExpr->iDocid;
     fts3EvalRestart(pCsr, pExpr, &rc);
-    while( rc==SQLITE_OK && pExpr->iDocid!=iDocid ){
-      fts3EvalNextRow(pCsr, pExpr, &rc);
-      if( pExpr->bEof ) rc = FTS_CORRUPT_VTAB;
+    if( rc==SQLITE_OK ){
+      do {
+        fts3EvalNextRow(pCsr, pExpr, &rc);
+        if( pExpr->bEof ) rc = FTS_CORRUPT_VTAB;
+      }while( rc==SQLITE_OK && pExpr->iDocid!=iDocid );
     }
   }
   return rc;

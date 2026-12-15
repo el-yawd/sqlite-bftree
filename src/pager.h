@@ -349,5 +349,8 @@ struct BfWalRec;
 int sqlite3PagerBfForEachDiscarded(Pager*, int(*)(void*, const struct BfWalRec*),
                                    void*, int*);
 int sqlite3PagerBfHasDirty(Pager *pPager);
+#if defined(SQLITE_DEBUG) || defined(SQLITE_ENABLE_WALSTAT)
+  void sqlite3PagerWalStat(Pager*,sqlite3_str*);
+#endif
 
 #endif /* SQLITE_PAGER_H */

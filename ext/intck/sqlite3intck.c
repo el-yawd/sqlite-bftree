@@ -179,15 +179,34 @@ static void intckSaveKey(sqlite3_intck *p){
   assert( p->pCheck );
   assert( p->zKey==0 );
 
-  pXinfo = intckPrepareFmt(p, 
-      "SELECT group_concat(desc, '') FROM %Q.sqlite_schema s, "
-      "pragma_index_xinfo(%Q, %Q) "
-      "WHERE s.type='index' AND s.name=%Q",
-      p->zDb, p->zObj, p->zDb, p->zObj
+  /* For an index, set zDir to one '0' or '1' (DESC) for each key value:
+  ** first the indexed columns, then either the rowid or every column of
+  ** a WITHOUT ROWID primary key, in that order.  The primary key columns
+  ** have the same sort order in the index as in the primary key.  */
+  pXinfo = intckPrepareFmt(p,
+      "WITH x AS (SELECT * FROM pragma_index_xinfo(%Q, %Q)) "
+      "SELECT group_concat(d, '') FROM ("
+      "  SELECT x.desc AS d, 0 AS g, x.seqno AS o FROM x WHERE x.key"
+      "  UNION ALL"
+      "  SELECT '0', 1, 0 FROM x WHERE x.cid=-1"
+      "  UNION ALL"
+      "  SELECT k.desc, 1, k.seqno"
+      "    FROM %Q.sqlite_schema s, pragma_index_list(s.tbl_name, %Q) l,"
+      "         pragma_index_xinfo(l.name, %Q) k"
+      "   WHERE s.type='table' AND s.name=(SELECT tbl_name FROM"
+      "           %Q.sqlite_schema WHERE type='index' AND name=%Q)"
+      "     AND l.origin='pk' AND k.key"
+      "     AND NOT EXISTS(SELECT 1 FROM x WHERE x.cid=-1)"
+      "  ORDER BY 2, 3"
+      ") WHERE EXISTS(SELECT 1 FROM %Q.sqlite_schema"
+      "               WHERE type='index' AND name=%Q)",
+      p->zObj, p->zDb, p->zDb, p->zDb, p->zDb, p->zDb, p->zObj,
+      p->zDb, p->zObj
   );
   if( p->rc==SQLITE_OK && SQLITE_ROW==sqlite3_step(pXinfo) ){
     zDir = (const char*)sqlite3_column_text(pXinfo, 0);
   }
+  assert( zDir==0 || (int)strlen(zDir)==p->nKeyVal );
 
   if( zDir==0 ){
     /* Object is a table, not an index. This is the easy case,as there are 
@@ -328,12 +347,15 @@ static int intckGetToken(const char *z){
     }
   }
   else if( c=='[' ){
-    while( z[iRet++]!=']' && z[iRet] );
+    while( z[iRet] && z[iRet++]!=']' ){}
   }
   else if( (c>='A' && c<='Z') || (c>='a' && c<='z') ){
     while( (z[iRet]>='A' && z[iRet]<='Z') || (z[iRet]>='a' && z[iRet]<='z') ){
       iRet++;
     }
+  }
+  else if( c==0 ){
+    iRet = 0;
   }
 
   return iRet;
@@ -776,6 +798,23 @@ static char *intckCheckObjectSql(
 }
 
 /*
+** Register or unregister special SQL functions implemented by intck.
+**
+** Normally the custom SQL functions used by intck are only available
+** in between sqlite3_intck_open() and sqlite3_intck_close().  However,
+** for testing and debugging, it is sometimes useful to make those
+** functions available generally.  This routine provides as a separate
+** interface in order to provide that capability.
+*/
+int sqlite3_intck_register(sqlite3 *db, int bCreate){
+  int rc;
+  rc = sqlite3_create_function(db, "parse_create_index", 
+    2, SQLITE_UTF8, 0, bCreate ? intckParseCreateIndexFunc : 0, 0, 0
+  );
+  return rc;
+}
+
+/*
 ** Open a new integrity-check object.
 */
 int sqlite3_intck_open(
@@ -796,9 +835,7 @@ int sqlite3_intck_open(
     pNew->db = db;
     pNew->zDb = (const char*)&pNew[1];
     memcpy(&pNew[1], zDb, nDb+1);
-    rc = sqlite3_create_function(db, "parse_create_index", 
-        2, SQLITE_UTF8, 0, intckParseCreateIndexFunc, 0, 0
-    );
+    rc = sqlite3_intck_register(db, 1);
     if( rc!=SQLITE_OK ){
       sqlite3_intck_close(pNew);
       pNew = 0;
@@ -815,9 +852,7 @@ int sqlite3_intck_open(
 void sqlite3_intck_close(sqlite3_intck *p){
   if( p ){
     sqlite3_finalize(p->pCheck);
-    sqlite3_create_function(
-        p->db, "parse_create_index", 1, SQLITE_UTF8, 0, 0, 0, 0
-    );
+    sqlite3_intck_register(p->db, 0);
     sqlite3_free(p->zObj);
     sqlite3_free(p->zKey);
     sqlite3_free(p->zTestSql);
@@ -927,15 +962,11 @@ int sqlite3_intck_unlock(sqlite3_intck *p){
 */
 const char *sqlite3_intck_test_sql(sqlite3_intck *p, const char *zObj){
   sqlite3_free(p->zTestSql);
+  p->zTestSql = 0;
   if( zObj ){
     p->zTestSql = intckCheckObjectSql(p, zObj, 0, 0);
-  }else{
-    if( p->zObj ){
-      p->zTestSql = intckCheckObjectSql(p, p->zObj, p->zKey, 0);
-    }else{
-      sqlite3_free(p->zTestSql);
-      p->zTestSql = 0;
-    }
+  }else if( p->zObj ){
+    p->zTestSql = intckCheckObjectSql(p, p->zObj, p->zKey, 0);
   }
   return p->zTestSql;
 }

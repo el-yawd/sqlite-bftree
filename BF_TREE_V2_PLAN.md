@@ -4263,3 +4263,49 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
   - Caveat: walcksum is now 70/95 deviations, so it no longer checks BF's checksums.
 - **Suite: 1 error / 329,523 tests (concurrent9-1.3), against stock's 4 with the same
   flags.**  gate --full 60/60 with the btree.c change.
+
+### 2026-12-15 (cont.) — Claude Opus 5.5 — ported to SQLite 3.55.0 (branch `upgrade-3.55`)
+
+- **Method: a true 3-way merge.**
+  - The fork's root `2c93b1dcd` is upstream `version-3.52.0` plus a `.gitignore`;
+    tree-checked against the tag.
+  - Commit `upstream-3.55.0` is tag `version-3.55.0` (65ceee7c9) plus that `.gitignore`, with
+    the root as its parent.  Merging it makes git diff both sides against pristine 3.52.0.
+  - Remote `upstream` = github.com/sqlite/sqlite (shallow fetch).
+  - upstream `begin-concurrent` (already on 3.55.0, 2026-12-07) was the reference for every
+    BC-vs-trunk overlap.  BC itself was NOT updated: minimal change.
+- **Conflicts:** 6 files, 12 hunks.
+  - backup.c: the destination btree is now looked up lazily, so BF's `sqlite3BtreeBfVacuum`
+    runs on `p->pDest` after `p->pDest = pDest`.
+  - btree.c:
+    - overflow refcount check, then BC's `setMempageRoot` (upstream BC's order);
+    - `accessPayloadChecked`'s new SQLITE_MOVED contract: BF's
+      `sqlite3BtreePayloadChecked` no longer restores the cursor and reads.  A non-valid
+      cursor goes to `accessPayloadChecked`; the caller retries;
+    - `clearDatabasePage` (ours: BC already had the depth limit);
+    - integrity_check (new assert + BF count).
+  - pager.h, wal.h, wal.c, sqliteInt.h: declarations side by side.
+- **API changes:**
+  - `sqlite3VdbeAddOp4Dup8`/`P4_INT64` -> `sqlite3VdbeAddInt64` (39 in bf_config.c);
+  - `getVarint` -> `sqlite3VarintValue`;
+  - `checkOom(pCheck, rc)`.
+- **Bugs that 3.55's new tests found in BF:**
+  - **pcacheleak-2.0, heap addresses leaked as rowids.**  An overread past a page buffer
+    reached pExtra's PgHdr pointer.  Fix: `BF_PAGE_OVERRUN`, 8 zero bytes after each page
+    buffer.
+  - **`hard_heap_limit` tests (fossildelta.clitest, misc005.sql).**  The 8 MiB ring came
+    with EVERY page cache, `:memory:`, temp and ephemeral tables included.
+    - Owner: no ring for in-memory databases.  Now the ring is allocated on attach
+      (`sqlite3BfCacheEnsureRing`), and memDb/tempFile pagers never attach.
+    - `:memory:` now starts at 70 KB (was 8.4 MB); file databases are unchanged.
+  - **Latent double free** in `sqlite3BfCircularBufferInit`'s failure path, exposed by
+    wal4/withM OOM injection.
+- **Suite (3.55, veryquick, OMIT_CONCURRENT):** BF 1 error / 335,280 (concurrent9-1.3);
+  stock with the same flags 4 / 335,198 (concurrent9).
+  - Re-recorded: expridx2-1.3 (A, new), memsubsys1-4.4 (C).  memsubsys1-2.3 was deleted
+    upstream.
+  - Gotcha: build the CLI with the same OPTIONS.  testrunner's CLI ignores them, so a "stock"
+    dir ran BF's CLI.
+- **Benchmarks:** no number survives the port unchecked.  Cross-version comparisons are not
+  valid (cross-campaign rule).  The next campaign should carry `--pre` = the 3.52 HEAD
+  (`1e5943104`) to measure the port itself.

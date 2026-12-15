@@ -71,8 +71,11 @@ proc test_set {args} {
     } elseif {$isExclude == 0} {
       foreach f $a { set t($f) 1 }
     } else {
-      foreach f $a { array unset t $f }
-      foreach f $a { array unset t */$f }
+      foreach f $a {
+        foreach n [array names t] {
+          if {[string match $f [file tail $n]]} { unset t($n) }
+        }
+      }
     }
   }
 
@@ -96,6 +99,7 @@ foreach f [glob -nocomplain            \
     $testdir/../ext/recover/*.test     \
     $testdir/../ext/rbu/*.test         \
     $testdir/../ext/intck/*.test       \
+    $testdir/../ext/vec1/test/*.test   \
 ] {
   lappend alltests $f 
 }
@@ -117,7 +121,7 @@ set alltests [test_set $alltests -exclude {
 set allquicktests [test_set $alltests -exclude {
   backup_ioerr.test corrupt.test
   corruptC.test crash.test crash2.test crash3.test crash4.test crash5.test
-  crash6.test crash7.test delete3.test e_fts3.test fts3rnd.test
+  crash6.test crash7.test crash9.test delete3.test e_fts3.test fts3rnd.test
   fkey_malloc.test fuzz.test fuzz3.test fuzz_malloc.test in2.test loadext.test
   misc7.test mutex2.test onefile.test pagerfault2.test 
   savepoint4.test savepoint6.test select9.test 
@@ -139,9 +143,11 @@ set allquicktests [test_set $alltests -exclude {
 
   rtree4.test
   sessionbig.test
+  sessionbig2.test
 
   writecrash.test view3.test 
   fts5dlidx.test fts5ac.test fts4merge3.test fts5prefix.test
+  fts5bigtok2.test fts5secure7.test
   sessionB.test
 }]
 if {[info exists ::env(QUICKTEST_INCLUDE)]} {
@@ -1098,7 +1104,7 @@ test_suite "sorterref" -prefix "" -description {
 ] -initialize {
   catch {db close}
   sqlite3_shutdown
-  sqlite3_config_sorterref 0
+  sqlite3_config_sorterref 50
   sqlite3_initialize
   autoinstall_test_functions
 } -shutdown {

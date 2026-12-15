@@ -67,7 +67,7 @@ tests should check BF's behaviour rather than keep failing.  The mechanism:
 - dbstatus's schema-memory figures differ between standalone and testrunner,
   so they are recorded under testrunner, the official runner.
 
-### What still fails with the deviations in place (2026-12-15)
+### What still fails with the deviations in place (2026-12-15, SQLite 3.55.0)
 
 | script | why | counted as |
 |---|---|---|
@@ -120,6 +120,44 @@ walbak-4.x.6's log, because sqlite3WalClose saw it uncovered.
 superlock-4.1 counts the frame slots of one 64-byte record frame (4) where
 stock counts one 1 KiB page frame: recorded, class A.
 
+### Round 10, 2026-12-15: ported to SQLite 3.55.0
+
+The suite grew from 329,523 to 335,280 tests (veryquick).
+
+| build (3.55.0, `OMIT_CONCURRENT`) | result |
+|---|---|
+| stock (`-DSQLITE_OMIT_BF_CACHE`), with a stock CLI | 4 errors / 335,198 tests, all concurrent9 |
+| BF | **1 error / 335,280 tests: concurrent9-1.3** |
+
+**Build the CLI with the same OPTIONS** (`make sqlite3 testfixture
+OPTIONS=...`).  testrunner builds the `sqlite3` CLI that shell*.test,
+misc005.sql and the other CLI-driven tests run, and it does not pass
+OPTIONS.  So a "stock" directory was running BF's CLI and failed
+fossildelta.clitest exactly as BF did.
+
+What 3.55's new tests found in BF:
+- **pcacheleak-2.0 (information leak, fixed).**  On a corrupt page, the
+  varint parser reads past the page buffer and returns those bytes as a
+  rowid.  stock pcache1 now begins PgHdr1 with high-bit-clear fields.  BF's
+  pcache put pExtra, whose PgHdr begins with a pointer, right after the
+  buffer, so heap addresses leaked into query results.  Now 8 zeroed bytes
+  sit between the two (`BF_PAGE_OVERRUN`, bf_cache.c).
+- **fossildelta.clitest and misc005.sql (2 MB `hard_heap_limit`).**  The ring
+  (8 MiB) was allocated with every page cache, including `:memory:`, the
+  temp database and every ephemeral table (every INSERT ... RETURNING).
+  Owner: no record cache for in-memory databases.  The ring is now allocated
+  only when a pager attaches the cache as its record cache, and memDb and
+  tempFile pagers never do.  A `:memory:` connection now starts at 70 KB
+  instead of 8.4 MB.
+- That change exposed a latent double free.  `sqlite3BfCircularBufferInit`'s
+  second-mutex failure path left the freed mutex and buffer pointers set.
+  It is found by wal4/withM OOM injection now that a cache survives a failed
+  ring allocation.
+- expridx2-1.3 (new): `CACHE_WRITE` counts 3 pages where stock counts 4,
+  because a single-row UPDATE is buffered and writes no table leaf.  Class A.
+- memsubsys1-4.4 re-recorded (4112 -> 4104, class C); memsubsys1-2.3 was
+  deleted upstream, so its entry was dropped.
+
 ## Progress
 
 | date | change | errors | failing scripts |
@@ -135,6 +173,7 @@ stock counts one 1 KiB page frame: recorded, class A.
 | 2026-10-30 | round 8: writes buffer only in WAL mode; BF hint allocations benign; stock WRITE-lock order and wait without BEGIN CONCURRENT; 31 stale deviations pruned (384 left) | **25** | **4** (329,523 tests, 39 s; no hang) |
 | 2026-12-15 | round 9: close skips the region checkpoint on an empty log (superlock 6.x); superlock-4.1 recorded (385 entries).  Stock with the same OMIT_CONCURRENT flag: 4 errors, all concurrent9 | **20** | **3** (329,523 tests; concurrent9 fails on stock too) |
 | 2026-12-15 | error deviations (owner): walcksum 16 (B) + exclusive2 3 (F) recorded by exact message, 19 entries | **1** | **1** (concurrent9, shared with stock built with the same flags: 4 errors) |
+| 2026-12-15 | **ported to SQLite 3.55.0**; pcache overrun guard; no ring for memDb/temp/ephemeral pagers; ring-init double free | **1** | **1** (335,280 tests; stock 3.55 with the same flags: 4, concurrent9) |
 
 ### Round 8, 2026-10-30: rollback-journal writes and BEGIN CONCURRENT leftovers
 

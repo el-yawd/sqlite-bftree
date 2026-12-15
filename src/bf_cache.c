@@ -89,6 +89,18 @@ struct BfPage {
   BfPage *pLruPrev, *pLruNext;   /* LRU list pointers */
 };
 
+/*
+** Overrun guard (3.55, pcacheleak.test): 8 zero bytes between a page buffer
+** and its extra space.  On a corrupt page the varint parser can read past
+** the end of the buffer and return those bytes as a rowid.  pExtra begins
+** with pcache.c's PgHdr, whose first member is a pointer, so without the
+** guard a heap address leaked into query results.  stock pcache1 makes the
+** same guarantee by starting PgHdr1 with high-bit-clear fields; here every
+** byte is zero (never written: the pager writes only szPage bytes), so an
+** overrunning varint ends on the first one.  8 keeps pExtra 8-byte aligned.
+*/
+#define BF_PAGE_OVERRUN  8
+
 #define BF_PAGE_DIRTY    0x01
 #define BF_PAGE_PINNED   0x02
 #define BF_PAGE_RETAINED 0x04   /* unified pool: kept unpinned, off the LRU */
@@ -233,14 +245,14 @@ static sqlite3_pcache *bfCacheCreate(int szPage, int szExtra, int bPurgeable){
   }
 #endif
 
-  /* Initialize circular buffer */
-  rc = sqlite3BfCircularBufferInit(&pCache->base.cb, sqlite3BfCacheBufferSize());
-  if( rc != SQLITE_OK ){
-    BF_ALLOC_TRACE("cache-create-fail", pCache, (int)sz);
-    sqlite3_mutex_free(pCache->base.mutex);
-    sqlite3_free(pCache);
-    return 0;
-  }
+  /* No circular buffer yet (2026-12-15): it is allocated when a pager
+  ** attaches this cache as its record cache (sqlite3BfCacheEnsureRing, from
+  ** sqlite3PagerOpenBfCache).  An in-memory database, the temp database and
+  ** every ephemeral table get a page cache too, but never a record cache, so
+  ** they no longer pay for an 8 MiB ring each (3.55's fossildelta.clitest
+  ** and misc005.sql run under a 2 MB PRAGMA hard_heap_limit, and every
+  ** INSERT ... RETURNING opens an ephemeral table). */
+  rc = SQLITE_OK;
 
   /* Initialize mapping table */
   rc = sqlite3BfMapInit(&pCache->base);
@@ -318,7 +330,8 @@ static BfPage *bfCacheAllocPage(BfCacheInt *pCache){
     return pPage;
   }
 
-  szAlloc = sizeof(BfPage) + pCache->base.szPage + pCache->base.szExtra;
+  szAlloc = sizeof(BfPage) + pCache->base.szPage + BF_PAGE_OVERRUN
+          + pCache->base.szExtra;
   pPage = (BfPage*)sqlite3Malloc(szAlloc);
   if( !pPage ){
     BF_ALLOC_TRACE("page-alloc-null", 0, (int)szAlloc);
@@ -330,7 +343,8 @@ static BfPage *bfCacheAllocPage(BfCacheInt *pCache){
 
   /* Set up page pointers */
   pPage->page.pBuf = (u8*)pPage + sizeof(BfPage);
-  pPage->page.pExtra = (u8*)pPage->page.pBuf + pCache->base.szPage;
+  pPage->page.pExtra = (u8*)pPage->page.pBuf + pCache->base.szPage
+                     + BF_PAGE_OVERRUN;
   pPage->pCache = &pCache->base;
   BF_ALLOC_TRACE("page-alloc", pPage, szAlloc);
   return pPage;
@@ -340,7 +354,7 @@ static BfPage *bfCacheAllocPage(BfCacheInt *pCache){
 ** Free a page buffer.
 */
 static void bfCacheFreePage(BfPage *pPage){
-  BF_ALLOC_TRACE("page-free", pPage, pPage && pPage->pCache ? ((BfCache*)pPage->pCache)->szPage + ((BfCache*)pPage->pCache)->szExtra + (int)sizeof(BfPage) : 0);
+  BF_ALLOC_TRACE("page-free", pPage, pPage && pPage->pCache ? ((BfCache*)pPage->pCache)->szPage + BF_PAGE_OVERRUN + ((BfCache*)pPage->pCache)->szExtra + (int)sizeof(BfPage) : 0);
   if( pPage->pMiniPage ){
     /* Deallocate mini-page from circular buffer */
     sqlite3BfCircularBufferDealloc(&pPage->pCache->cb, pPage->pMiniPage);
@@ -834,6 +848,13 @@ void sqlite3BfCacheSetMethods(void){
 ** Public wrapper to create a BfCache (P0.3).
 ** Used for creating per-pager caches.
 */
+/* Allocate the ring of a cache that is becoming a pager's record cache, if
+** it has none yet (bfCacheCreate allocates none). */
+int sqlite3BfCacheEnsureRing(BfCache *pBf){
+  if( pBf==0 || pBf->cb.pBuffer!=0 ) return SQLITE_OK;
+  return sqlite3BfCircularBufferInit(&pBf->cb, sqlite3BfCacheBufferSize());
+}
+
 BfCache *sqlite3BfCacheCreate(int szPage, int szExtra, int bPurgeable){
   return (BfCache*)bfCacheCreate(szPage, szExtra, bPurgeable);
 }

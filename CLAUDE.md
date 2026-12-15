@@ -1,6 +1,7 @@
 # BF-Tree v2 — project orientation
 
-This is a **fresh fork of SQLite 3.52.0** that adds the **Bf-Tree** record-level cache
+This is a **fork of SQLite 3.55.0** (forked at 3.52.0; ported to 3.55.0 on 2026-12-15 by a
+3-way merge, see `BF_TREE_V2_PLAN.md` log) that adds the **Bf-Tree** record-level cache
 (VLDB'24, `microsoft/bf-tree`) with a **single record-granular physiological WAL** for
 durability. It supersedes an earlier integration fork (`../sqlite`, branch
 `ablation-phase0`), reusing its *knowledge*, not its code.

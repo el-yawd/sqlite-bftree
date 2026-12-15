@@ -236,8 +236,7 @@ void sqlite3PragmaBfCacheSize(
     /* Query current size */
     pParse->nMem = MAX(pParse->nMem, 1);
     sqlite3VdbeSetNumCols(v, 1);
-    sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 1, 0,
-                          (const u8*)&bfConfig.nBufferSize, P4_INT64);
+    sqlite3VdbeAddInt64(v, 1, (i64)bfConfig.nBufferSize);
     sqlite3VdbeSetColName(v, 0, COLNAME_NAME, "bf_cache_size", SQLITE_STATIC);
     sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 1);
   }else{
@@ -295,8 +294,7 @@ void sqlite3PragmaBfCacheStats(
   sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
   sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "buffer_size", P4_STATIC);
-  sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                        (const u8*)&bfConfig.nBufferSize, P4_INT64);
+  sqlite3VdbeAddInt64(v, 2, (i64)bfConfig.nBufferSize);
   sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
   sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "promotion_rate", P4_STATIC);
@@ -329,11 +327,11 @@ void sqlite3PragmaBfCacheStats(
       sqlite3BfBtreeStats(pBt, &nHit, &nMiss, &nUpgrade, &nMerge, &nEvict);
     }
     sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "mini_page_hits", P4_STATIC);
-    sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nHit, P4_INT64);
+    sqlite3VdbeAddInt64(v, 2, (i64)nHit);
     sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
     sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "mini_page_misses", P4_STATIC);
-    sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nMiss, P4_INT64);
+    sqlite3VdbeAddInt64(v, 2, (i64)nMiss);
     sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
     {
@@ -344,13 +342,11 @@ void sqlite3PragmaBfCacheStats(
         sqlite3BfBtreePageCacheStats(pBt, &nPgHit, &nPgMiss);
       }
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "page_cache_hits", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nPgHit, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nPgHit);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "page_cache_misses", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nPgMiss, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nPgMiss);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
     }
 
@@ -373,27 +369,27 @@ void sqlite3PragmaBfCacheStats(
       ** whenever the cache was instantiated before the configuration was
       ** applied, and only this one governs how much the cache can hold. */
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "cb_capacity", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nCap, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nCap);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "map_batches", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nBatch, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nBatch);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "map_entries", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nEntry, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nEntry);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "live_mini_pages", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nMini, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nMini);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "cached_records", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nRec, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nRec);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "mini_page_bytes", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nMiniB, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nMiniB);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
     }
 
@@ -404,11 +400,11 @@ void sqlite3PragmaBfCacheStats(
         sqlite3BfBtreeCopyOnAccessStat(pBt, &nCoaMoved, &nCoaShed);
       }
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "copy_on_access", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nCoaMoved, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nCoaMoved);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "copy_on_access_shed", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nCoaShed, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nCoaShed);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
     }
 
@@ -419,7 +415,7 @@ void sqlite3PragmaBfCacheStats(
         sqlite3BfBtreeUpgradeShedStat(pBt, &nUpShed);
       }
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "upgrade_shed", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nUpShed, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nUpShed);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
     }
 
@@ -432,10 +428,10 @@ void sqlite3PragmaBfCacheStats(
         sqlite3BfBtreeSeekStat(pBt, &nServed, &nLeaf);
       }
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "seek_served", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nServed, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nServed);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "seek_leaf", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nLeaf, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nLeaf);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
     }
 
@@ -460,7 +456,7 @@ void sqlite3PragmaBfCacheStats(
       }
       for(iU=0; iU<25; iU++){
         sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, azUpd[iU], P4_STATIC);
-        sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&aUpd[iU], P4_INT64);
+        sqlite3VdbeAddInt64(v, 2, (i64)aUpd[iU]);
         sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
       }
     }
@@ -486,8 +482,7 @@ void sqlite3PragmaBfCacheStats(
       }
       for(iR=0; iR<27; iR++){
         sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, azReplay[iR], P4_STATIC);
-        sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&aReplay[iR],
-                              P4_INT64);
+        sqlite3VdbeAddInt64(v, 2, (i64)aReplay[iR]);
         sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
       }
     }
@@ -500,32 +495,32 @@ void sqlite3PragmaBfCacheStats(
                                      &nDeSeen);
       }
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "evict_stall_seen", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nDeSeen, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nDeSeen);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "dirty_evict_flush", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nDeFlush, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nDeFlush);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "dirty_evict_retry", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nDeRetry, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nDeRetry);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "dirty_evict_refused", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nDeRefused,P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nDeRefused);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
     }
 
     sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "upgrades", P4_STATIC);
-    sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nUpgrade, P4_INT64);
+    sqlite3VdbeAddInt64(v, 2, (i64)nUpgrade);
     sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
     sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "merges", P4_STATIC);
-    sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nMerge, P4_INT64);
+    sqlite3VdbeAddInt64(v, 2, (i64)nMerge);
     sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
     sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "evictions", P4_STATIC);
-    sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&nEvict, P4_INT64);
+    sqlite3VdbeAddInt64(v, 2, (i64)nEvict);
     sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
     {
@@ -535,18 +530,15 @@ void sqlite3PragmaBfCacheStats(
         sqlite3BfBtreeMergeStats(pBt, &nMergeScans, &nMergeIns, &nMergeBail);
       }
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "merge_scans", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nMergeScans, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nMergeScans);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "merge_inserts", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nMergeIns, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nMergeIns);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "merge_bail", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nMergeBail, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nMergeBail);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
     }
 
@@ -557,13 +549,11 @@ void sqlite3PragmaBfCacheStats(
         sqlite3BfBtreeDeleteStats(pBt, &nWbDel, &nMergeTomb);
       }
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "writeback_deletes",P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nWbDel, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nWbDel);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "merge_tombstones",P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nMergeTomb, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nMergeTomb);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
     }
 
@@ -575,26 +565,22 @@ void sqlite3PragmaBfCacheStats(
                                   &nCompact);
       }
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "buffered_inserts", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nBufIns, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nBufIns);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "insert_fallbacks", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nFallback, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nFallback);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       /* Subset of insert_fallbacks where BF itself refused the record; the
       ** remainder never reached BF (excluded by the buffering gate). */
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "insert_refused", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nRefused, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nRefused);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "minipage_compactions",
                         P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nCompact, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nCompact);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
     }
 
@@ -608,18 +594,15 @@ void sqlite3PragmaBfCacheStats(
         sqlite3BfBtreeWalStats(pBt, &nRecFr, &nPgFr, &nCommits);
       }
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "wal_record_frames",P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nRecFr, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nRecFr);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "wal_page_frames", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nPgFr, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nPgFr);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "wal_commits", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nCommits, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nCommits);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
       {
         /* C4a: log bytes appended -- frame waste is gone when this tracks
@@ -627,8 +610,7 @@ void sqlite3PragmaBfCacheStats(
         extern u64 sqlite3BfBtreeWalBytes(Btree*);
         u64 nBytes = pBt ? sqlite3BfBtreeWalBytes(pBt) : 0;
         sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "wal_bytes", P4_STATIC);
-        sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                              (const u8*)&nBytes, P4_INT64);
+        sqlite3VdbeAddInt64(v, 2, (i64)nBytes);
         sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
       }
       {
@@ -643,8 +625,7 @@ void sqlite3PragmaBfCacheStats(
         if( pBt ) sqlite3BfBtreeGroupSyncStats(pBt, aGs);
         for(iG=0; iG<3; iG++){
           sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, azGs[iG], P4_STATIC);
-          sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0, (const u8*)&aGs[iG],
-                                P4_INT64);
+          sqlite3VdbeAddInt64(v, 2, (i64)aGs[iG]);
           sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
         }
       }
@@ -661,13 +642,11 @@ void sqlite3PragmaBfCacheStats(
         sqlite3BfBtreeGroupStats(pBt, &nStaged, &nDeferred, &nPending);
       }
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "group_batches", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nStaged, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nStaged);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
 
       sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, "group_deferred", P4_STATIC);
-      sqlite3VdbeAddOp4Dup8(v, OP_Int64, 0, 2, 0,
-                            (const u8*)&nDeferred, P4_INT64);
+      sqlite3VdbeAddInt64(v, 2, (i64)nDeferred);
       sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);
     }
 #endif

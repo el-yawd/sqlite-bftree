@@ -348,6 +348,12 @@ int sqlite3BfCircularBufferInit(BfCircularBuffer *pCb, u64 capacity){
     BF_CB_TRACE("cbuf-freelist-mutex-failed", pCb->pBuffer, (int)capacity);
     sqlite3_mutex_free(pCb->mutex);
     sqlite3_free(pCb->pBuffer);
+    /* Leave the ring empty, not dangling: since 2026-12-15 a cache whose
+    ** ring failed to allocate on attach (sqlite3BfCacheEnsureRing) lives on,
+    ** and its destroy freed both again (wal4/withM OOM tests). */
+    pCb->mutex = 0;
+    pCb->pBuffer = 0;
+    pCb->capacity = 0;
     return SQLITE_NOMEM;
   }
   bfInitSizeClasses(&pCb->freeList);
