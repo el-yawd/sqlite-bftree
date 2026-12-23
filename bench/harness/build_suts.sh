@@ -110,6 +110,8 @@ if [ "$ALL" = 1 ]; then
   # D3 ablations (2026-09-30): existing-row UPDATE buffering, blind REPLACE.
   build_one bf_noupd      "$PLAIN -DSQLITE_BF_INSERT_BUFFERING -DSQLITE_BF_NO_UPDATE_BUFFER"
   build_one bf_noblind    "$PLAIN -DSQLITE_BF_INSERT_BUFFERING -DSQLITE_BF_NO_BLIND_INSERT"
+  # D3c ablation (2026-12-22): UPDATE/DELETE seeks always read the leaf.
+  build_one bf_nowserve   "$PLAIN -DSQLITE_BF_INSERT_BUFFERING -DSQLITE_BF_NO_WRITE_SERVE"
   # M2 ablation (2026-10-03): leaves are never copied whole into the ring.
   build_one bf_nofull     "$PLAIN -DSQLITE_BF_INSERT_BUFFERING -DSQLITE_BF_NO_FULL_PAGE"
   # M3 ablation (2026-10-05): scan rows promote records (pre-M3), no per-leaf dice.

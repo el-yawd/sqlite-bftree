@@ -1210,7 +1210,20 @@ static int btreeRestoreCursorPosition(BtCursor *pCur){
   if( sqlite3FaultSim(410) ){
     rc = SQLITE_IOERR;
   }else{
+#ifndef SQLITE_OMIT_BF_CACHE
+    /* Restore onto the PHYSICAL row (2026-12-22): btreeNext/btreePrevious step
+    ** from pPage/ix right after this.  A restore served by the descent shortcut
+    ** left the cursor on the leaf's PARENT, so the step left the leaf: a scan
+    ** whose table was written meanwhile through another cursor skipped rows (or
+    ** repeated one, backwards) if the row it stood on was cached.
+    ** bench/restore_serve_repro.c. */
+    u8 bNoServe = pCur->bfNoServe;
+    pCur->bfNoServe = 1;
+#endif
     rc = btreeMoveto(pCur, pCur->pKey, pCur->nKey, 0, &skipNext);
+#ifndef SQLITE_OMIT_BF_CACHE
+    pCur->bfNoServe = bNoServe;
+#endif
   }
   if( rc==SQLITE_OK ){
     sqlite3_free(pCur->pKey);
@@ -5638,6 +5651,7 @@ static int btreeCursor(
   pCur->bfBlindArmed = 0;
   pCur->bfBlindSeek = 0;
   pCur->bfBlindHit = 0;
+  pCur->bfNoServe = 0;
   pCur->bfAbsentLeaf = 0;
   pCur->bfRsIdx = 0;
   pCur->bfAbsentKey = 0;
@@ -7430,7 +7444,11 @@ static int btreeBfServeFromCache(BtCursor *pCur, Pgno chldPg, i64 intKey,
     return SQLITE_NOTFOUND;
   }
   if( n<0 || n>pCur->nBfScratch ) return SQLITE_NOTFOUND;
-  btreeGetBfCache(pCur->pBt)->nSeekServed++;
+  if( (pCur->curFlags & BTCF_WriteFlag)!=0 ){
+    btreeGetBfCache(pCur->pBt)->nWriteServed++;     /* D3c */
+  }else{
+    btreeGetBfCache(pCur->pBt)->nSeekServed++;
+  }
 
   /* Leaf-less keying so the BF read helpers resolve to chldPg. */
   pCur->bfLeaf = chldPg;
@@ -11804,7 +11822,12 @@ int sqlite3BtreeInsert(
   int flags,
   int seekResult
 ){
-  int rc = btreeInsertBody(pCur, pX, flags, seekResult);
+  /* D3c: every re-seek inside goes on to use the physical leaf. */
+  int rc;
+  u8 bNoServe = pCur->bfNoServe;
+  pCur->bfNoServe = 1;
+  rc = btreeInsertBody(pCur, pX, flags, seekResult);
+  pCur->bfNoServe = bNoServe;
   if( rc==SQLITE_OK ) rc = sqlite3BfBtreeFlushRc(pCur->pBtree);
   return rc;
 }
@@ -11938,6 +11961,33 @@ int sqlite3BtreeInsert(
 #endif
 
 #if !defined(SQLITE_OMIT_BF_CACHE) && defined(SQLITE_BF_INSERT_BUFFERING)
+    /* D3c (2026-12-22): the seek was served from the mini-page and the leaf
+    ** never read (pPage is the leaf's PARENT).  Buffer the new value against
+    ** bfLeaf and we are done without any leaf read, as the reference's upsert
+    ** is.  Whatever cannot be buffered here descends to the leaf and takes the
+    ** paths below, with their merge-and-retry fallbacks, unchanged. */
+    if( (pCur->curFlags & BTCF_BfLeaf)!=0 && pCur->eState==CURSOR_VALID ){
+      if( pX->nKey==pCur->info.nKey
+       && (flags & (BTREE_SAVEPOSITION|BTREE_PREFORMAT))==0
+       && pX->pData!=0 && pX->nData>0 && pX->nData<=(int)BF_MAX_MINI_PAGE
+       && pX->nZero==0
+       && bfWriteBufferOk(pCur->pBt)
+      ){
+        int bfrc = sqlite3BfBtreeUpdateCell(pCur, pX->nKey, pX->pData,
+                                            pX->nData);
+        if( bfrc==SQLITE_OK ){
+          btreeGetBfCache(pCur->pBt)->nWriteServedUpd++;
+          pCur->eState = CURSOR_INVALID;
+          pCur->curFlags &= ~(BTCF_BfLeaf|BTCF_ValidNKey|BTCF_ValidOvfl);
+          return SQLITE_OK;
+        }
+        if( bfrc==SQLITE_NOMEM ) return SQLITE_NOMEM;
+      }
+      rc = sqlite3BfBtreeMaterializeLeaf(pCur);
+      if( rc ) return rc;
+      if( pCur->eState!=CURSOR_VALID ) return SQLITE_CORRUPT_BKPT;
+    }
+
     /* Write-back UPDATE (Phase 2): the cursor is serving a dirty buffered row
     ** straight from the mini-page (bfOnMini, set by sqlite3BtreeTableMoveto) —
     ** there is NO base cell here (pCur->pPage/ix are parked on a neighbour), so
@@ -12579,7 +12629,11 @@ int sqlite3BtreeTransferRow(BtCursor *pDest, BtCursor *pSrc, i64 iKey){
 #ifndef SQLITE_OMIT_BF_CACHE
 static int btreeDeleteBody(BtCursor*, u8);
 int sqlite3BtreeDelete(BtCursor *pCur, u8 flags){
-  int rc = btreeDeleteBody(pCur, flags);     /* see sqlite3BtreeInsert */
+  int rc;                                    /* see sqlite3BtreeInsert */
+  u8 bNoServe = pCur->bfNoServe;
+  pCur->bfNoServe = 1;
+  rc = btreeDeleteBody(pCur, flags);
+  pCur->bfNoServe = bNoServe;
   if( rc==SQLITE_OK ) rc = sqlite3BfBtreeFlushRc(pCur->pBtree);
   return rc;
 }
@@ -12673,6 +12727,9 @@ int sqlite3BtreeDelete(BtCursor *pCur, u8 flags){
     }
     bfrc = sqlite3BfBtreeBufferDelete(pCur, &rid, sizeof(rid));
     if( bfrc==SQLITE_OK ){
+      if( pCur->curFlags & BTCF_BfLeaf ){          /* D3c: leaf never read */
+        btreeGetBfCache(pBt)->nWriteServedDel++;
+      }
       /* Leave the cursor where stock's delete leaves it without
       ** BTREE_SAVEPOSITION (gated off here): on the root, VALID (the end of
       ** this function).  It was left INVALID, which is not a state stock's
@@ -12715,6 +12772,14 @@ int sqlite3BtreeDelete(BtCursor *pCur, u8 flags){
       if( rc ) return rc;
       if( pCur->eState!=CURSOR_VALID || loc!=0 ) return SQLITE_OK; /* row gone */
     }
+  }
+#endif
+#ifndef SQLITE_OMIT_BF_CACHE
+  /* D3c: a base delete needs the cell; a served cursor has no leaf yet. */
+  if( pCur->curFlags & BTCF_BfLeaf ){
+    rc = sqlite3BfBtreeMaterializeLeaf(pCur);
+    if( rc ) return rc;
+    if( pCur->eState!=CURSOR_VALID ) return SQLITE_CORRUPT_BKPT;
   }
 #endif
 

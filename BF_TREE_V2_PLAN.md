@@ -401,6 +401,7 @@ Stops at:
 `SQLITE_BF_NO_UNLOGLIST`, `SQLITE_BF_NO_DROPCLEAN`, `SQLITE_BF_NO_MAXROWID`,
 `SQLITE_BF_NO_UPDATE_BUFFER` (D3a; D3-core's shadow serve is correctness and has no switch),
 `SQLITE_BF_NO_BLIND_INSERT` (D3b),
+`SQLITE_BF_NO_WRITE_SERVE` (D3c, 2026-12-22),
 `SQLITE_BF_UPGRADE_SHED` (opt-**in**).  All `NO_` switches default off, i.e. the feature is on.
 
 PRAGMAs (authoritative list: `tool/mkpragmatab.tcl:410-436`): `bf_cache` (enable),
@@ -4309,3 +4310,54 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
 - **Benchmarks:** no number survives the port unchecked.  Cross-version comparisons are not
   valid (cross-campaign rule).  The next campaign should carry `--pre` = the 3.52 HEAD
   (`1e5943104`) to measure the port itself.
+
+### 2026-12-22 — Claude Opus 5.6 — D3c: a cached row is updated without reading its leaf
+
+- Starting revision/state: `c3bca750e` (`thesis`), branch `thesis-update-serve`, worktree
+  `../bf-update-serve`.  Owner: "build #1 in a thesis branch" (cause 2 of the 2026-10-07 write-arm
+  diagnosis: a write cursor was never served, so every UPDATE read its leaf).
+- **Mechanism.**
+  - `sqlite3BfBtreeDescentServe` now serves a WRITE cursor's point seek.  The cursor is left as for
+    a read (`BTCF_BfLeaf`: parked on the leaf's parent, `bfLeaf` = the unread leaf).
+  - `sqlite3BtreeInsert` buffers the new value against `bfLeaf` (`sqlite3BfBtreeUpdateCell`, which
+    already keyed by it, as blind insert does).  `sqlite3BtreeDelete` buffers its tombstone the same
+    way, so DELETE by rowid gains too.
+  - Whatever cannot be buffered (overflow value, SAVEPOSITION, full mini-page) descends to the leaf
+    and takes the old paths unchanged.
+- **The trap: `BtCursor.bfNoServe`.**  BtreeInsert and BtreeDelete re-seek their own cursor in
+  about ten places and then use `pPage`.  A serve there would write to an INTERIOR page.  Both set
+  `bfNoServe` for their whole body.
+- Not served: rollback-journal mode, blob handles, an active BEGIN CONCURRENT transaction.
+- Switch `SQLITE_BF_NO_WRITE_SERVE` (SUT `bf_nowserve`).  Counters `write_served`,
+  `write_served_updates`, `write_served_deletes`, `write_served_leaf` (had to read the leaf after
+  all).  `seek_served` stays read-only, so the read hit rate keeps its meaning.
+- **Older wrong-answer bug found and fixed (present in `c3bca750e`).**
+  - A scan whose table is written mid-scan by the same connection saves its position and re-seeks
+    it at the next step.  If that row was cached, the re-seek was served leaf-less and
+    btreeNext/btreePrevious stepped from the parent page.
+  - Forwards, rows were skipped; backwards, a row repeated, without end if the caller wrote again
+    on seeing it.
+  - Fix: `btreeRestoreCursorPosition` never serves.  `bench/restore_serve_repro.c`, gate task
+    `repro:restore_serve`: BUG on the old amalgamation, OK now.
+- **Oracle:** `bench/gen_write_serve_stress.py`, the 10th generator (rows read first, then written
+  by every route: triggers on the same table, UPSERT, REPLACE, rowid changes, RETURNING, UPDATE
+  FROM, constraint failures, 512 B pages).  Mutant with `bfNoServe` ignored: 12/36 diverge.
+- **File reads per single-row UPDATE commit** (counted at xRead; one run each, NOT a campaign):
+  400k rows x 100 B, 8 MiB cache, zipf 0.9, 250k warmup + 100k measured, default autocheckpoint.
+
+  | keys | stock db / wal | bf_nowserve db / wal | bf db / wal |
+  |---|---|---|---|
+  | scrambled | 0.567 / 0.782 | 1.167 / 0.287 | **0.576 / 0.288** |
+  | raw (clustered) | 0.290 / 0.544 | 1.086 / 0.866 | 0.944 / 0.809 |
+
+  - Scrambled: -51% main-database reads, level with stock.  Raw: -13%, still 3.3x stock: only 24% of
+    the updates found their row cached there (59% scrambled).
+  - No throughput was measured.  Stock's budget here has no interior-page credit.
+- Validation:
+  - `gate --full --jobs 4`: 60/61, and `ring_repro` (failed only for the missing dataset in the new
+    worktree) passes once v100.db is linked.
+  - SQLite suite, veryquick, OMIT_CONCURRENT: 1 error / 335,271 (concurrent9-1.3, the shared
+    baseline).
+  - BEGIN CONCURRENT: mwriter sweep seeds 1-2 and mt sweep seed 1 (MT_SMALL=1), 0 failed.
+- Exact next action: a write campaign with `bf_nowserve` as the ablation axis (stock with interior
+  credit, direct I/O); then the clustered case, where the row is rarely cached.

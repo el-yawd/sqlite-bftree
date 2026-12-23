@@ -445,16 +445,18 @@ void sqlite3PragmaBfCacheStats(
         "evict_batches", "evicted_bytes",
         "coa_attempts", "coa_alloc_fails", "coa_full_attempts",
         "coa_full_alloc_fails", "pool_leaf_discards", "pool_retained_pages",
-        "alloc_fails", "dirty_list_pages", "mini_cap_hits", "adaptive_full"
+        "alloc_fails", "dirty_list_pages", "mini_cap_hits", "adaptive_full",
+        "write_served", "write_served_updates", "write_served_deletes",
+        "write_served_leaf"
       };
-      u64 aUpd[25];
+      u64 aUpd[29];
       int iU;
       memset(aUpd, 0, sizeof(aUpd));
       if( pBt ){
         extern void sqlite3BfBtreeUpdateStat(Btree*, u64*);
         sqlite3BfBtreeUpdateStat(pBt, aUpd);
       }
-      for(iU=0; iU<25; iU++){
+      for(iU=0; iU<29; iU++){
         sqlite3VdbeAddOp4(v, OP_String8, 0, 1, 0, azUpd[iU], P4_STATIC);
         sqlite3VdbeAddInt64(v, 2, (i64)aUpd[iU]);
         sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 2);

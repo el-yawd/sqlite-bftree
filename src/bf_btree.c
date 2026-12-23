@@ -1336,6 +1336,10 @@ void sqlite3BfBtreeUpdateStat(Btree *p, u64 *aOut){
   aOut[22] = pBf ? (u64)pBf->nDirtyPg : 0;
   aOut[23] = pBf ? pBf->nMiniCap : 0;
   aOut[24] = pBf ? pBf->nAdaptiveFull : 0;
+  aOut[25] = pBf ? pBf->nWriteServed : 0;
+  aOut[26] = pBf ? pBf->nWriteServedUpd : 0;
+  aOut[27] = pBf ? pBf->nWriteServedDel : 0;
+  aOut[28] = pBf ? pBf->nWriteServedMat : 0;
 }
 
 void sqlite3BfBtreeClearCache(Btree *p){
@@ -3417,13 +3421,32 @@ int sqlite3BfBtreeDescentServe(BtCursor *pCur, Pgno chldPg, i64 intKey,
   pBt = pCur->pBt;
   pBf = btreeGetBfCache(pBt);
   if( !pBf ) return 0;
-  /* Never shortcut while a bypass/merge replay is mutating the base tree, while
-  ** suppressed (range-seek / materialise re-descent), or for a write cursor --
-  ** writes need the physical leaf and must not be left in a leaf-less state. */
+  /* Never shortcut while a bypass/merge replay is mutating the base tree, or
+  ** while suppressed (range-seek / materialise re-descent), or when this
+  ** cursor's caller needs the physical leaf (bfNoServe). */
   if( pBf->bBypassActive || pBf->bMergingActive || pBf->bShortcutSuppressed ){
     return 0;
   }
-  if( (pCur->curFlags & BTCF_WriteFlag)!=0 ) return 0;
+  if( pCur->bfNoServe ) return 0;
+  if( (pCur->curFlags & BTCF_WriteFlag)!=0 ){
+    /* D3c (2026-12-22): a write cursor's point seek is served too, so an
+    ** UPDATE (or DELETE) of a cached row never reads its leaf: the write goes
+    ** back to the same mini-page (sqlite3BfBtreeUpdateCell keys by bfLeaf).
+    ** Only where that write can be buffered -- otherwise the leaf is needed
+    ** anyway and a serve only adds a second descent.  Not for a blob handle
+    ** (it patches the base cell), nor under BEGIN CONCURRENT, whose page-level
+    ** validation wants the leaf in the read set (as for blind inserts). */
+#if defined(SQLITE_BF_INSERT_BUFFERING) && !defined(SQLITE_BF_NO_UPDATE_BUFFER) \
+ && !defined(SQLITE_BF_NO_WRITE_SERVE)
+    if( pCur->pgnoRoot<=1 || (pCur->curFlags & BTCF_Incrblob)!=0 ) return 0;
+    if( !bfWriteBufferOk(pBt) ) return 0;
+# ifdef SQLITE_BF_CONCURRENT
+    if( pBt->bfRsActive ) return 0;
+# endif
+#else
+    return 0;
+#endif
+  }
 
   pEntry = sqlite3BfMapLookup(pBf, chldPg);
   if( !pEntry || pEntry->locType!=BF_LOC_MINI || !pEntry->pPage ){
@@ -3589,6 +3612,19 @@ int sqlite3BfBtreeMaterializeLeaf(BtCursor *pCur){
   pCur->curFlags &= ~(BTCF_BfLeaf|BTCF_ValidNKey);
   pBt = pCur->pBt;
   pBf = pBt ? btreeGetBfCache(pBt) : 0;
+  if( (pCur->curFlags & BTCF_WriteFlag)!=0 ){
+    /* D3c: leave a write cursor exactly where its seek would have left it
+    ** without the shortcut -- on the base cell, or parked on the leaf with the
+    ** row served from its dirty record (bfOnMini), the state every write path
+    ** handles.  bShortcutSuppressed would skip the parking and expose the
+    ** stale base cell a dirty record shadows. */
+    u8 bNoServe = pCur->bfNoServe;
+    if( pBf ) pBf->nWriteServedMat++;
+    pCur->bfNoServe = 1;
+    rc = sqlite3BtreeTableMoveto(pCur, rowid, 0, &res);
+    pCur->bfNoServe = bNoServe;
+    return rc;
+  }
   if( pBf ) pBf->bShortcutSuppressed++;
   rc = sqlite3BtreeTableMoveto(pCur, rowid, 0, &res);
   if( pBf ) pBf->bShortcutSuppressed--;

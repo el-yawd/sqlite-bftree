@@ -735,6 +735,11 @@ struct BfCache {
   u64 nBlindInserts;        /* upserts buffered without reading the leaf */
   u64 nBlindNoLeaf;         /* armed, but the child was not a known leaf */
   u64 nBlindRefused;        /* reached a known leaf, but the mini-page refused */
+  u64 nWriteServed;         /* D3c: write-cursor seeks served from a mini-page
+                            ** (NOT in nSeekServed, the read hit rate) */
+  u64 nWriteServedUpd;      /* ... whose UPDATE was then buffered leaf-less */
+  u64 nWriteServedDel;      /* ... whose DELETE was */
+  u64 nWriteServedMat;      /* ... that had to read the leaf after all */
   u64 nInsertGen;           /* H2: bumped by every sqlite3BfRecordWrite, the one
                             ** path that adds a key to a mini-page */
   u64 nProbeMemo;           /* H2: seeks whose re-probes the probe memo skipped */

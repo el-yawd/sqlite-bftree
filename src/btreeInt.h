@@ -591,6 +591,10 @@ struct BtCursor {
   u8 bfBlindArmed;
   u8 bfBlindSeek;
   u8 bfBlindHit;
+  u8 bfNoServe;             /* The descent shortcut must not fire: the caller
+                            ** needs the physical leaf (inside BtreeInsert and
+                            ** BtreeDelete, a position restore, a write cursor's
+                            ** re-descent) */
   /* H2 probe memo (2026-10-01): the descent shortcut probed leaf bfAbsentLeaf
   ** for bfAbsentKey and found NO record (no mini-page, or key not in it).
   ** Valid while BfCache.nInsertGen==bfAbsentGen: only sqlite3BfRecordWrite
