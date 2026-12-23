@@ -582,6 +582,9 @@ static void bfCacheUnpin(
     ** it (bf_ro) leaves cannot be told apart and stay on the LRU. */
     if( sqlite3BfLeafBitTest(&pCache->base, pPage->pgno) ){
       pCache->base.nPoolLeafDiscard++;
+#if !defined(SQLITE_BF_NO_FULL_PAGE)
+      sqlite3BfFullPageCapture(&pCache->base, pPage->pgno, a);     /* M2a */
+#endif
       bfCacheRemoveFromHash(pCache, pPage, 1);
       return;
     }
@@ -998,27 +1001,29 @@ void sqlite3BfCacheCopyOnAccess(BfCache *pCache, BfMapEntry *pEntry){
 ** Coherence.  A copy is taken only from a page that is not writeable in the
 ** current transaction, i.e. equal to what this pager would read.  It is dropped
 ** whenever that stops being true: the first sqlite3PagerWrite of the page
-** (pager_write), a page move, the page being freed (ForgetPage), a shrink or
-** pager reset (bfCacheTruncate), ClearCache, and any buffered record write to
-** the leaf (sqlite3BfRecordWrite).  The slab is never put on the free list --
+** (pager_write; since M2a it is marked stale there instead, and refreshed when
+** the page is next released clean), a page move, the page being freed (ForgetPage), a shrink or
+** pager reset (bfCacheTruncate), and ClearCache.  A buffered record write leaves
+** the base page alone and so leaves the copy valid.  The slab is never put on the free list --
 ** its size is not a size class -- so an unlinked copy is simply an orphan the
 ** FIFO sweep reclaims.
 **
 ** SQLITE_BF_NO_FULL_PAGE compiles the whole mechanism out.
 */
 #if !defined(SQLITE_BF_NO_FULL_PAGE)
-static int bfFullPageCreate(BfCache*, u32, u32, const u8*);
+static int bfFullPageCreate(BfCache*, u32, u32, const u8*, int);
 /* Caching a clean image is optional: a failed allocation only means the leaf
 ** is read from the pager next time, so it is a benign malloc failure in
 ** SQLite's sense (cf. pcache1's benignMalloc). */
 int sqlite3BfFullPageCreate(BfCache *pCache, u32 pgno, u32 root, const u8 *aData){
   int rc;
   sqlite3BeginBenignMalloc();
-  rc = bfFullPageCreate(pCache, pgno, root, aData);
+  rc = bfFullPageCreate(pCache, pgno, root, aData, 0);
   sqlite3EndBenignMalloc();
   return rc;
 }
-static int bfFullPageCreate(BfCache *pCache, u32 pgno, u32 root, const u8 *aData){
+static int bfFullPageCreate(BfCache *pCache, u32 pgno, u32 root, const u8 *aData,
+                            int bKeepDirty){
   BfMapEntry *pEntry;
   BfMiniPage *pFull;
   void *pRaw;
@@ -1029,11 +1034,20 @@ static int bfFullPageCreate(BfCache *pCache, u32 pgno, u32 root, const u8 *aData
   size = (u32)sizeof(BfMiniPage) + (u32)pCache->szPage;
   if( size>0xffff ) return BF_ERROR;     /* nodeSize is u16: 64 KiB pages */
   pEntry = sqlite3BfMapLookup(pCache, pgno);
-  if( pEntry && pEntry->locType==BF_LOC_MINI && pEntry->pPage
+  if( !bKeepDirty && pEntry && pEntry->locType==BF_LOC_MINI && pEntry->pPage
    && sqlite3BfMiniPageIsDirty((BfMiniPage*)pEntry->pPage) ){
-    return BF_ERROR;            /* buffered records: never replace them */
+    return BF_ERROR;            /* read-side promotion skips a leaf with writes */
   }
-  if( pEntry && pEntry->locType==BF_LOC_FULL ) return BF_OK;
+  if( pEntry && pEntry->pFull ){
+    if( !pEntry->bFullStale ) return BF_OK;
+    /* Refresh in place: the slab is this leaf's own and the right size. */
+    pFull = (BfMiniPage*)pEntry->pFull;
+    memcpy(BF_FULL_PAGE_DATA(pFull), aData, (size_t)pCache->szPage);
+    if( root>1 ) pFull->rootPgno = root;
+    pEntry->bFullStale = 0;
+    pCache->nFullRefresh++;
+    return BF_OK;
+  }
 
   pRaw = bfAllocEvicting(pCache, size);
   if( !pRaw ) return BF_FULL;
@@ -1051,15 +1065,66 @@ static int bfFullPageCreate(BfCache *pCache, u32 pgno, u32 root, const u8 *aData
   ** mini-page this replaces, or created nothing yet. */
   pEntry = sqlite3BfMapGetOrCreate(pCache, pgno);
   if( !pEntry ) return SQLITE_NOMEM;     /* the slab is an orphan: reclaimed */
-  if( pEntry->locType==BF_LOC_MINI && pEntry->pPage ){
-    if( sqlite3BfMiniPageIsDirty((BfMiniPage*)pEntry->pPage) ) return BF_ERROR;
+  if( pEntry->locType==BF_LOC_MINI && pEntry->pPage
+   && !sqlite3BfMiniPageIsDirty((BfMiniPage*)pEntry->pPage)
+   && pEntry->pPage!=pCache->pEvictProtect ){
+    /* Clean records only duplicate the copy.  Buffered ones stay beside it. */
     sqlite3BfCircularBufferDealloc(&pCache->cb, pEntry->pPage);
+    pEntry->locType = BF_LOC_NULL;
+    pEntry->pPage = 0;
   }
-  pEntry->locType = BF_LOC_FULL;
-  pEntry->pPage = pRaw;
+  pEntry->pFull = pRaw;
+  pEntry->bFullStale = 0;
   if( pgno>pCache->iMaxFullPgno ) pCache->iMaxFullPgno = pgno;
   pCache->nFullCreate++;
   return BF_OK;
+}
+
+/*
+** M2a (2026-12-22) -- the reference's write_load_full_page.  When a mini-page
+** is full and cannot grow, ../bf-tree merges it and then caches the WHOLE leaf,
+** "because it seems that this page is very hot" (mini_page_op.rs:1001-1035).
+** Merging alone made a leaf of clustered hot keys restart from an almost empty
+** mini-page every ~16 updates and re-read the leaf for the rest.
+**
+** Here the merge has just made the base page writeable, so there is nothing to
+** copy yet that the pager would read back.  sqlite3BfBtreeMergeFullLeaf marks
+** the entry (bWantFull), and this routine runs when the pager releases the leaf
+** CLEAN (bfCacheUnpin): the bytes in hand are then exactly what the next read
+** would return, and the buffer is about to be dropped, so the copy costs a
+** memcpy and no I/O.  The same call refreshes a copy a page write made stale.
+**
+** Unlike the reference, later writes are not applied INTO the full page: they
+** are buffered in a new mini-page beside it, because the copy must stay equal
+** to the base page for readDbPage to serve it.
+**
+** Ablation: SQLITE_BF_NO_WRITE_FULL_PAGE.
+*/
+void sqlite3BfFullPageCapture(BfCache *pCache, u32 pgno, const u8 *aData){
+#if !defined(SQLITE_BF_NO_WRITE_FULL_PAGE)
+  BfMapEntry *pEntry = sqlite3BfMapLookup(pCache, pgno);
+  u32 root = 0, pgnoStall;
+  int bWant;
+  if( pEntry==0 || (pEntry->bWantFull==0 && pEntry->bFullStale==0) ) return;
+  if( pCache->bBypassActive || pCache->bMergingActive || pCache->bNoCapture ){
+    return;                              /* the flags stay: next release */
+  }
+  if( pEntry->locType==BF_LOC_MINI && pEntry->pPage ){
+    root = ((BfMiniPage*)pEntry->pPage)->rootPgno;
+  }
+  bWant = pEntry->bWantFull && pEntry->pFull==0;
+  pEntry->bWantFull = 0;                 /* one try per merge */
+  /* A stall this optional sweep meets is not a write's to relieve. */
+  pgnoStall = pCache->pgnoEvictStall;
+  sqlite3BeginBenignMalloc();
+  if( bfFullPageCreate(pCache, pgno, root, aData, 1)==BF_OK && bWant ){
+    pCache->nFullWrite++;
+  }
+  sqlite3EndBenignMalloc();
+  pCache->pgnoEvictStall = pgnoStall;
+#else
+  UNUSED_PARAMETER(pCache); UNUSED_PARAMETER(pgno); UNUSED_PARAMETER(aData);
+#endif
 }
 
 /* Second chance for a full page, as sqlite3BfCacheCopyOnAccess gives a clean
@@ -1067,7 +1132,7 @@ static int bfFullPageCreate(BfCache *pCache, u32 pgno, u32 root, const u8 *aData
 ** left as an orphan rather than freed -- see the coherence note above. */
 static void bfFullCopyOnAccess(BfCache *pCache, BfMapEntry *pEntry){
 #if !defined(SQLITE_BF_NO_COPY_ON_ACCESS)
-  BfMiniPage *pOld = (BfMiniPage*)pEntry->pPage;
+  BfMiniPage *pOld = (BfMiniPage*)pEntry->pFull;
   void *pRaw;
   if( pCache->cb.copyOnAccessRatio <= 0.0 ) return;
   if( !sqlite3BfCircularBufferIsCopyOnAccess(&pCache->cb, pOld) ) return;
@@ -1081,7 +1146,7 @@ static void bfFullCopyOnAccess(BfCache *pCache, BfMapEntry *pEntry){
   }
   memcpy(pRaw, pOld, pOld->nodeSize);
   sqlite3BfCircularBufferMarkReady(pRaw);
-  pEntry->pPage = pRaw;
+  pEntry->pFull = pRaw;
   pCache->nCopyOnAccess++;
 #else
   UNUSED_PARAMETER(pCache);
@@ -1094,8 +1159,8 @@ int sqlite3BfFullPageRead(BfCache *pCache, u32 pgno, void *pBuf, int szPage){
   if( !pCache || pgno<=1 || pgno>pCache->iMaxFullPgno ) return 0;
   if( szPage!=pCache->szPage ) return 0;
   pEntry = sqlite3BfMapLookup(pCache, pgno);
-  if( !pEntry || pEntry->locType!=BF_LOC_FULL || !pEntry->pPage ) return 0;
-  memcpy(pBuf, BF_FULL_PAGE_DATA(pEntry->pPage), (size_t)szPage);
+  if( !pEntry || !pEntry->pFull || pEntry->bFullStale ) return 0;
+  memcpy(pBuf, BF_FULL_PAGE_DATA(pEntry->pFull), (size_t)szPage);
   pCache->nFullRead++;
   bfFullCopyOnAccess(pCache, pEntry);
   return 1;
@@ -1105,18 +1170,32 @@ void sqlite3BfFullPageDrop(BfCache *pCache, u32 pgno){
   BfMapEntry *pEntry;
   if( !pCache || pgno<=1 || pgno>pCache->iMaxFullPgno ) return;
   pEntry = sqlite3BfMapLookup(pCache, pgno);
-  if( pEntry && pEntry->locType==BF_LOC_FULL ){
-    pEntry->locType = BF_LOC_NULL;     /* slab becomes an orphan */
-    pEntry->pPage = 0;
+  if( pEntry && pEntry->pFull ){
+    pEntry->pFull = 0;                 /* slab becomes an orphan */
+    pEntry->bFullStale = 0;
     pCache->nFullDrop++;
   }
 }
 
+/* The page is about to be written (pager_write): stop serving the copy, but
+** keep its slab for the refresh.  A drop here would leave one page-sized orphan
+** in the ring per commit that touches the leaf. */
+void sqlite3BfFullPageStale(BfCache *pCache, u32 pgno){
+#if !defined(SQLITE_BF_NO_WRITE_FULL_PAGE)
+  BfMapEntry *pEntry;
+  if( pgno<=1 || pgno>pCache->iMaxFullPgno ) return;
+  pEntry = sqlite3BfMapLookup(pCache, pgno);
+  if( pEntry && pEntry->pFull ) pEntry->bFullStale = 1;
+#else
+  sqlite3BfFullPageDrop(pCache, pgno);
+#endif
+}
+
 static int bfFullDropFromCb(void *pCtx, u32 pgno, BfMapEntry *pEntry){
   BfCache *pCache = (BfCache*)pCtx;
-  if( pEntry->locType==BF_LOC_FULL && pgno>=pCache->iFullDropLimit ){
-    pEntry->locType = BF_LOC_NULL;
-    pEntry->pPage = 0;
+  if( pEntry->pFull && pgno>=pCache->iFullDropLimit ){
+    pEntry->pFull = 0;
+    pEntry->bFullStale = 0;
     pCache->nFullDrop++;
   }
   return 0;
@@ -1228,14 +1307,27 @@ static int bfRecordWrite(BfCache *pCache, u32 pgno,
     BF_ALLOC_TRACE("map-getorcreate-nomem", pCache, (int)pgno);
     return SQLITE_NOMEM;
   }
-  if( pEntry->locType==BF_LOC_FULL ){
+  if( pEntry->pFull && !pEntry->bFullStale ){
     /* M2: the whole leaf is already cached; a clean record adds nothing.  A
-    ** buffered mutation needs a mini-page, and the copy is still the base
-    ** image -- but one map slot holds one location, so the copy goes. */
-    if( opType==BFOP_CACHE || opType==BFOP_PHANTOM ) return BF_OK;
-    pEntry->locType = BF_LOC_NULL;
-    pEntry->pPage = 0;
+    ** buffered mutation goes to a mini-page beside the copy, which stays the
+    ** exact base image.
+    **
+    ** ... unless the mini-page beside it already answers for this key: reads
+    ** ask it first, and a write path replaces the cached record BEFORE it
+    ** writes the page (so before the copy goes stale).  Skipping that left the
+    ** old row in front of the change (gen_write_full_stress seed 11). */
+    if( opType==BFOP_CACHE || opType==BFOP_PHANTOM ){
+      u8 opOld;
+      if( pEntry->locType!=BF_LOC_MINI || pEntry->pPage==0
+       || !sqlite3BfMiniPageLookupOp((BfMiniPage*)pEntry->pPage, pKey, nKey,
+                                     &opOld) ){
+        return BF_OK;
+      }
+    }
+#if defined(SQLITE_BF_NO_WRITE_FULL_PAGE)
+    pEntry->pFull = 0;             /* pre-M2a: the copy or the mini-page */
     pCache->nFullDrop++;
+#endif
   }
 
   /* A mini-page only a replay may have grown this large (bReplayGrow,
@@ -1270,7 +1362,7 @@ static int bfRecordWrite(BfCache *pCache, u32 pgno,
       return BF_FULL;
     }
 
-    sqlite3BfMiniPageInit((BfMiniPage*)pNew, pCache->aSizeClass[0], pEntry->diskOffset);
+    sqlite3BfMiniPageInit((BfMiniPage*)pNew, pCache->aSizeClass[0], 0);
     sqlite3BfCircularBufferMarkReady(pNew);
 
     pEntry->locType = BF_LOC_MINI;
@@ -1860,9 +1952,9 @@ static int evictCallback(void *pCtx, void *ptr){
   if( (void*)pMini == pCache->pEvictProtect ) return BF_ERROR;
 
   pEntry = sqlite3BfMapLookup(pCache, pMini->ownerPgno);
-  if( pEntry && pEntry->locType==BF_LOC_FULL && pEntry->pPage==pMini ){
-    pEntry->locType = BF_LOC_NULL;   /* M2: a full page is always clean */
-    pEntry->pPage = 0;
+  if( pEntry && pEntry->pFull==(void*)pMini ){
+    pEntry->pFull = 0;               /* M2: a full page is always clean */
+    pEntry->bFullStale = 0;
     pCache->nFullEvict++;
     return BF_OK;
   }

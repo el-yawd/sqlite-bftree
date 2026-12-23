@@ -4735,6 +4735,12 @@ void sqlite3PagerBfSetCkptCap(Pager *pPager){
 u64 sqlite3PagerBfSpillCount(Pager *pPager){
   return pPager ? (u64)pPager->aStat[PAGER_STAT_SPILL] : 0;
 }
+/* Drop the record ops a rollback left past the log end (sqlite3WalBfPrune). */
+void sqlite3PagerBfPrune(Pager *pPager){
+#ifndef SQLITE_OMIT_WAL
+  if( pPager && pagerUseWal(pPager) ) sqlite3WalBfPrune(pPager->pWal);
+#endif
+}
 /* C2a: true unless a rollback left record ops past the log end. */
 int sqlite3PagerBfPruneClean(Pager *pPager){
 #ifndef SQLITE_OMIT_WAL
@@ -6863,7 +6869,7 @@ static int pager_write(PgHdr *pPg){
 #if !defined(SQLITE_OMIT_BF_CACHE) && !defined(SQLITE_BF_NO_FULL_PAGE)
   /* M2: the page is about to differ from any full-page copy of it. */
   if( pPager->pBfCache ){
-    sqlite3BfFullPageDrop((BfCache*)pPager->pBfCache, pPg->pgno);
+    sqlite3BfFullPageStale((BfCache*)pPager->pBfCache, pPg->pgno);
   }
 #endif
   assert( pPager->readOnly==0 );

@@ -383,7 +383,7 @@ Stops at:
 | negative caching | partial | phantom does not avoid the initial leaf read |
 | forward/reverse scan | semantically good | the reference uses promotion and full-page retention differently |
 | **dirty eviction / merge** | **missing** | the dirty FIFO head refuses eviction |
-| full-page / gap cache (`BF_LOC_FULL`) | **read side done** (M2, `2698253`) | mini-page growth trigger + scan promotion; the WRITE side (mirror a leaf after a merge, `write_load_full_page`) is not built |
+| full-page / gap cache (`BF_LOC_FULL`) | **read side done** (M2, `2698253`) | mini-page growth trigger + scan promotion; **write side done** 2026-12-22 (M2a: leaf copied whole after a merge-on-full) |
 | separate scan promotion | **done** (M3, `89ccce2`) | per leaf, full pages only, as `range_scan.rs` |
 | eviction batching | **done** (M4, `a23720e` + `6e062a0`) | 1 KiB / 10 entries, alloc retried until it fits |
 | **general UPDATE buffering** | **done 2026-09-29** (single-row; SAVEPOSITION declined) | see §3.2, D3 |
@@ -401,7 +401,7 @@ Stops at:
 `SQLITE_BF_NO_UNLOGLIST`, `SQLITE_BF_NO_DROPCLEAN`, `SQLITE_BF_NO_MAXROWID`,
 `SQLITE_BF_NO_UPDATE_BUFFER` (D3a; D3-core's shadow serve is correctness and has no switch),
 `SQLITE_BF_NO_BLIND_INSERT` (D3b),
-`SQLITE_BF_NO_WRITE_SERVE` (D3c, 2026-12-22),
+`SQLITE_BF_NO_WRITE_SERVE` (D3c, 2026-12-22), `SQLITE_BF_NO_WRITE_FULL_PAGE` (M2a, 2026-12-22),
 `SQLITE_BF_UPGRADE_SHED` (opt-**in**).  All `NO_` switches default off, i.e. the feature is on.
 
 PRAGMAs (authoritative list: `tool/mkpragmatab.tcl:410-436`): `bf_cache` (enable),
@@ -1056,8 +1056,8 @@ zipf point reads and on contiguous range scans.  Page caching winning per byte o
       Clean from the first run (scan arm, drift-free by construction? no -- but consistent
       across all five rings): range scans are 0.83-0.86x of stock at EVERY split, because
       the record cache never serves a scan and BF pays merge/flush overhead on top.
-- [ ] **M2a (write side):** mirror the leaf after a mini-page merges to base.  Additive.
-      `SQLITE_BF_NO_FULL_PAGE`.
+- [x] **M2a (write side):** mirror the leaf after a mini-page merges to base.  Built 2026-12-22
+      (log); `SQLITE_BF_NO_WRITE_FULL_PAGE`.
 - [ ] **M2b (read side):** full-page promotion *instead of* record promotion.  A **mode** — the
       campaign treats it as a third arm, not a flag stacked on the others.
 - [ ] copy-on-access and eviction for full pages
@@ -4361,3 +4361,61 @@ Details in `test/bf/SQLITE_SUITE.md` "Round 5".
   - BEGIN CONCURRENT: mwriter sweep seeds 1-2 and mt sweep seed 1 (MT_SMALL=1), 0 failed.
 - Exact next action: a write campaign with `bf_nowserve` as the ablation axis (stock with interior
   credit, direct I/O); then the clustered case, where the row is rarely cached.
+
+### 2026-12-22 — Claude Opus 5.6 — M2a: a merge-on-full caches the whole leaf (`write_load_full_page`)
+
+Branch `thesis-write-full-page`, on top of `thesis-update-serve`.
+
+- **Why.**  D3c served only 24-29% of clustered updates.  Not eviction: at 32 MiB nothing was
+  evicted.  A hot leaf has ~36 hot rows and its mini-page is capped at 2048 B (~16 of them); when it
+  filled it was merged, compaction dropped the now-clean records, and it restarted almost empty.
+  The reference merges at the same point and then caches the whole leaf (`mini_page_op.rs`,
+  `write_load_full_page`, default true).
+- **Mechanism.**
+  - `BfMapEntry.pFull`: the full page is now held BESIDE the mini-page (it took the slot of the
+    unused `diskOffset`; `BF_LOC_FULL` is gone).  The copy equals the base page, which buffered
+    records do not change, so both can be valid at once.
+  - `sqlite3BfBtreeMergeFullLeaf` marks the leaf (`bWantFull`) when the mini-page was at the cap.
+    `sqlite3BfFullPageCapture` copies it when the pager releases it clean (`bfCacheUnpin`), so the
+    copy costs a memcpy and no read.
+  - `pager_write` marks a copy stale instead of dropping it; the next clean release refreshes it in
+    place.  A drop would leave a page-sized orphan in the ring per commit.
+- **Difference from the reference:** it applies later writes INTO the full page; we buffer them in a
+  mini-page beside it, because the pager serves the copy as the base page.  So `write_served` does
+  not rise: a miss still descends to the leaf, but gets it by memcpy.
+- Switch `SQLITE_BF_NO_WRITE_FULL_PAGE` (SUT `bf_nowfull`).  Counters `full_page_wants`,
+  `full_page_writes`, `full_page_refreshes`.
+- **File reads per single-row UPDATE commit** (same driver and workload as D3c; one run each, NOT a
+  campaign, no throughput measured):
+
+  | keys, cache | stock db / wal | bf_nowfull db / wal | bf db / wal |
+  |---|---|---|---|
+  | raw (clustered), 8 MiB | 0.290 / 0.544 | 0.944 / 0.809 | 0.706 / 0.706 |
+  | raw, 32 MiB | 0.057 / 0.544 | 0.596 / 0.236 | **0.192 / 0.080** |
+  | scrambled, 8 MiB | 0.567 / 0.782 | 0.576 / 0.288 | 0.583 / 0.297 |
+  | scrambled, 32 MiB | 0.154 / 0.782 | 0.241 / 0.058 | 0.239 / 0.058 |
+
+  Cost at 8 MiB: 5.5% (raw) and 3.5% (scrambled) more WAL bytes; none at 32 MiB.  Stock's budget
+  has no interior-page credit.
+- **Bugs in the new code, found by the new oracle and fixed before commit:**
+  - A clean record write was skipped as redundant whenever a copy existed, although the mini-page
+    beside it still held the key's OLD record.  Now skipped only if it has none.
+  - `bNoCapture`: a full rollback empties the cache, then releases cursors' pages, then restores the
+    database.  A spilled leaf is "clean" in between with uncommitted content.  Found by reading, not
+    by a failing test; capture is off for that window.
+- **Older data-loss bug found and fixed (present in `c3bca750e`), deferred commit only.**
+  - With `bf_deferred_commit`>1, a spill could write earlier transactions' deferred commits into the
+    current transaction's frames.  `ROLLBACK TO` dropped those ops at once, since their content was in
+    base pages it does not undo; a later full `ROLLBACK` undid those too and the acknowledged writes
+    were gone.
+  - Fix: `sqlite3WalSavepointUndo` leaves the prune pending and `sqlite3BfBtreeSavepointCarry` moves
+    the ops to the carry.  `bench/savepoint_carry_repro.sh` (15 statements), gate task
+    `repro:savepoint_carry`: BUG on the 3.55 port, OK now.
+- **Oracle:** `bench/gen_write_full_stress.py`, the 11th generator.  Mutants on
+  the final code: a copy never marked stale fails 72/72; a copy taken from the still-dirty page
+  fails 12/72.
+- Validation:
+  - `gate --full --jobs 4`: 62/62 in 507 s.  New generator, 16 seeds x 4 variants x 3 journals:
+    192/192; also clean on the audit build and on `SQLITE_BF_NO_WRITE_FULL_PAGE` (48/48 each).
+  - SQLite suite, veryquick, OMIT_CONCURRENT: 1 error / 335,271 (concurrent9, the shared baseline).
+- Exact next action: a write campaign with `bf_nowserve` and `bf_nowfull` as ablation axes.

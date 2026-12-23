@@ -15,7 +15,7 @@
 **   - BF_LOC_NULL: Page not in cache
 **   - BF_LOC_BASE: Only on disk at a given offset
 **   - BF_LOC_MINI: Mini-page delta chain in circular buffer
-**   - BF_LOC_FULL: Full page mirror in circular buffer
+** and, independently, a full-page copy of the leaf (BfMapEntry.pFull).
 **
 ** The table uses batched allocation (1M entries per batch) for efficiency
 ** and includes per-entry reader-writer locks for concurrency.
@@ -158,7 +158,7 @@ BfMapEntry *sqlite3BfMapGetOrCreate(BfCache *pCache, u32 pgno){
 ** Insert or update a mapping entry.
 */
 int sqlite3BfMapInsert(BfCache *pCache, u32 pgno, u8 locType,
-    void *pPage, i64 diskOffset){
+    void *pPage){
   BfMapEntry *pEntry;
   int rc;
 
@@ -171,7 +171,6 @@ int sqlite3BfMapInsert(BfCache *pCache, u32 pgno, u8 locType,
   BF_MAP_LOG("insert", pgno, locType, pPage);
   pEntry->locType = locType;
   pEntry->pPage = pPage;
-  pEntry->diskOffset = diskOffset;
 
   return SQLITE_OK;
 }
@@ -192,7 +191,7 @@ int sqlite3BfMapIterate(BfCache *pCache,
 
     for(entry = 0; entry < BF_MAP_BATCH_SIZE; entry++){
       pEntry = &pCache->apMap[batch][entry];
-      if( pEntry->locType == BF_LOC_NULL ) continue;
+      if( pEntry->locType == BF_LOC_NULL && pEntry->pFull==0 ) continue;
 
       pgno = batch * BF_MAP_BATCH_SIZE + entry;
       rc = xCallback(pCtx, pgno, pEntry);
@@ -370,7 +369,7 @@ void sqlite3BfMapSpaceStats(
       nBatches++;
       for(entry = 0; entry < BF_MAP_BATCH_SIZE; entry++){
         BfMapEntry *pE = &pCache->apMap[batch][entry];
-        if( pE->locType == BF_LOC_NULL ) continue;
+        if( pE->locType == BF_LOC_NULL && pE->pFull==0 ) continue;
         nEntries++;
         if( pE->locType == BF_LOC_MINI && pE->pPage ){
           BfMiniPage *pMini = (BfMiniPage*)pE->pPage;

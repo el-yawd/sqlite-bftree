@@ -1128,6 +1128,9 @@ static int bfClearOneEntry(void *pCtx, u32 pgno, BfMapEntry *pEntry){
   ** will reclaim memory naturally.  Just unlink the pointer. */
   pEntry->locType = BF_LOC_NULL;
   pEntry->pPage   = 0;
+  pEntry->pFull   = 0;
+  pEntry->bFullStale = 0;
+  pEntry->bWantFull = 0;
   return 0;
 }
 
@@ -1340,6 +1343,22 @@ void sqlite3BfBtreeUpdateStat(Btree *p, u64 *aOut){
   aOut[26] = pBf ? pBf->nWriteServedUpd : 0;
   aOut[27] = pBf ? pBf->nWriteServedDel : 0;
   aOut[28] = pBf ? pBf->nWriteServedMat : 0;
+  aOut[29] = pBf ? pBf->nFullWant : 0;
+  aOut[30] = pBf ? pBf->nFullWrite : 0;
+  aOut[31] = pBf ? pBf->nFullRefresh : 0;
+}
+
+/*
+** M2a: "released clean" means "equal to what the pager reads back" except in one
+** window.  A full rollback empties this cache, then releases the open cursors'
+** pages, and only then restores the database -- so a leaf the transaction had
+** SPILLED is released clean with uncommitted content in between.  In WAL mode
+** the rebuild after the rollback hid the copy; in the rollback-journal modes it
+** was served to every later reader (bench/gen_write_full_stress.py seed 11).
+*/
+void sqlite3BfBtreeHoldCapture(Btree *p, int bHold){
+  BfCache *pBf = p && p->pBt ? sqlite3PagerGetBfCache(p->pBt->pPager) : 0;
+  if( pBf ) pBf->bNoCapture = (u8)bHold;
 }
 
 void sqlite3BfBtreeClearCache(Btree *p){
@@ -2006,6 +2025,22 @@ static int bfCarryDiscarded(BfCache *pBf, Btree *p, int *pRc){
 #endif
 }
 
+/*
+** ROLLBACK TO a savepoint inside the transaction (2026-12-22): the log frames
+** it discarded may have carried deferred commits of earlier transactions.  Their
+** content is still in base pages, but uncommitted ones -- so if the transaction
+** itself rolls back later, the carry is the only copy.
+*/
+int sqlite3BfBtreeSavepointCarry(Btree *p){
+  BfCache *pBf = 0;
+  int rc = SQLITE_OK;
+  if( p && p->pBt ) pBf = sqlite3PagerGetBfCache(p->pBt->pPager);
+  if( pBf==0 || sqlite3PagerBfPruneClean(p->pBt->pPager) ) return SQLITE_OK;
+  (void)bfCarryDiscarded(pBf, p, &rc);
+  if( rc==SQLITE_OK ) sqlite3PagerBfPrune(p->pBt->pPager);
+  return rc;
+}
+
 #ifdef SQLITE_BF_AUDIT
 /*
 ** Debug-only invariant audit (SQLITE_BF_AUDIT, 2026-10-24).
@@ -2068,9 +2103,9 @@ static int bfAuditCallback(void *pCtx, u32 pgno, BfMapEntry *pEntry){
   BfAuditCtx *c = (BfAuditCtx*)pCtx;
   BfMiniPage *pMini;
   int i, n;
-  if( pgno<=1 || pEntry->pPage==0 ) return 0;
-  if( pEntry->locType==BF_LOC_FULL ){
-    BfMiniPage *pF = (BfMiniPage*)pEntry->pPage;
+  if( pgno<=1 ) return 0;
+  if( pEntry->pFull && !pEntry->bFullStale ){
+    BfMiniPage *pF = (BfMiniPage*)pEntry->pFull;
     const u8 *a = (const u8*)BF_FULL_PAGE_DATA(pF);
     if( a[0]==0x0d && pF->rootPgno>1 ){
       int nCell = (a[3]<<8)|a[4], k, bMem;
@@ -2078,19 +2113,22 @@ static int bfAuditCallback(void *pCtx, u32 pgno, BfMapEntry *pEntry){
         int off = (a[8+2*k]<<8)|a[9+2*k];
         u64 nPay, rid;
         u8 key[8];
+        u8 opM = 0;
         BfKeyState st;
         off += sqlite3GetVarint(&a[off], &nPay);
         sqlite3GetVarint(&a[off], &rid);
         bfEncodeRowid((i64)rid, key);
-        if( bfAuditState(c, pF->rootPgno, key, &st, &bMem) && st.op==BFWAL_OP_DELETE ){
+        if( bfAuditState(c, pF->rootPgno, key, &st, &bMem) && st.op==BFWAL_OP_DELETE
+         && !(pEntry->locType==BF_LOC_MINI && pEntry->pPage   /* M2a: beside it */
+              && sqlite3BfMiniPageLookupOp((BfMiniPage*)pEntry->pPage, key, 8, &opM)
+              && opM==BFOP_DELETE) ){
           bfAuditReport(c, pgno, pF->rootPgno, key, -1,
                         "full-page cell present, state says DELETE");
         }
       }
     }
-    return 0;
   }
-  if( pEntry->locType!=BF_LOC_MINI ) return 0;
+  if( pEntry->locType!=BF_LOC_MINI || pEntry->pPage==0 ) return 0;
   pMini = (BfMiniPage*)pEntry->pPage;
   if( pMini->rootPgno<=1 ) return 0;
   n = sqlite3BfMiniPageCount(pMini);
@@ -3019,6 +3057,7 @@ int sqlite3BfBtreeMergeFullLeaf(BtCursor *pCur, int nData){
   BfMiniPage *pMini;
   u32 leaf;
   u64 nBal;
+  int bAtCap;
   if( !pCur || !pCur->pBt || !pCur->pBtree || !pCur->curIntKey ) return 0;
   if( pCur->pgnoRoot<=1 ) return 0;
   pBf = btreeGetBfCache(pCur->pBt);
@@ -3034,11 +3073,24 @@ int sqlite3BfBtreeMergeFullLeaf(BtCursor *pCur, int nData){
   if( !sqlite3BfMiniPageIsDirty(pMini) ) return 0;
   if( (void*)pMini==pBf->pEvictProtect ) return 0;
   if( pMini->rootPgno!=(u32)pCur->pgnoRoot ) return 0;
+  /* Merged because it cannot grow, not because the ring had no room. */
+  bAtCap = pMini->nodeSize>=BF_MAX_MINI_GROW;
   nBal = bfMisplacedBegin(pBf);
   if( bfFlushOneMiniPage(pBf, pCur->pBtree, pCur->pgnoRoot, pMini)!=SQLITE_OK ){
     return 0;
   }
   pBf->nLeafMerge++;
+#if !defined(SQLITE_BF_NO_FULL_PAGE) && !defined(SQLITE_BF_NO_WRITE_FULL_PAGE)
+  /* M2a: the reference now caches the whole leaf (write_load_full_page).  The
+  ** page is dirty until this transaction commits; sqlite3BfFullPageCapture
+  ** copies it when it is released clean. */
+  if( bAtCap && (pEntry = sqlite3BfMapLookup(pBf, leaf))!=0 ){
+    pEntry->bWantFull = 1;
+    pBf->nFullWant++;
+  }
+#else
+  UNUSED_PARAMETER(bAtCap);
+#endif
   bfEscalateIfMisplaced(pBf, pCur->pBtree, pCur->pgnoRoot, nBal);
   return 1;
 #endif
@@ -3935,7 +3987,9 @@ void sqlite3BfBtreeForgetPage(BtShared *pBt, Pgno pgno){
   sqlite3BfLeafBitClear(pBf, pgno);   /* D3b: freed, so no longer a known leaf */
   sqlite3BfFullPageDrop(pBf, pgno);   /* M2: the copy describes the old page */
   pEntry = sqlite3BfMapLookup(pBf, pgno);
-  if( pEntry ){ pEntry->nAdHit = 0; pEntry->nAdMiss = 0; }  /* X1: new page */
+  if( pEntry ){                       /* X1, M2a: new page */
+    pEntry->nAdHit = 0; pEntry->nAdMiss = 0; pEntry->bWantFull = 0;
+  }
   if( pEntry && pEntry->locType==BF_LOC_MINI ){
     /* Drop only CLEAN mini-pages.  A dirty mini-page (buffered BFOP_INSERT /
     ** BFOP_DELETE) must never be silently dropped — that would lose data the

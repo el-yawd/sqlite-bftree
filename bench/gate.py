@@ -150,6 +150,8 @@ def main():
                         f"sh {BENCH}/region_repro.sh {DBG} {ST}")
     add("repro:discard_carry", f"sh {BENCH}/discard_carry_repro.sh {B} {ST} && "
                                f"sh {BENCH}/discard_carry_repro.sh {DBG} {ST}")
+    add("repro:savepoint_carry", f"sh {BENCH}/savepoint_carry_repro.sh {B} {ST} && "
+                                 f"sh {BENCH}/savepoint_carry_repro.sh {DBG} {ST}")
     add("repro:fullpage_reset", f"sh {BENCH}/fullpage_reset_repro.sh {B} {ST} && "
                                 f"sh {BENCH}/fullpage_reset_repro.sh {DBG} {ST}")
 

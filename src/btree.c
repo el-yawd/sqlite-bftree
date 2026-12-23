@@ -5348,6 +5348,7 @@ int sqlite3BtreeRollback(Btree *p, int tripCode, int writeOnly){
     }
 # endif
     if( !bBfIncr ) sqlite3BfBtreeClearCache(p);
+    sqlite3BfBtreeHoldCapture(p, 1);     /* until the pages are restored */
   }
 #endif
   if( tripCode==SQLITE_OK ){
@@ -5377,6 +5378,7 @@ int sqlite3BtreeRollback(Btree *p, int tripCode, int writeOnly){
       rc = rc2;
     }
 #ifndef SQLITE_OMIT_BF_CACHE
+    sqlite3BfBtreeHoldCapture(p, 0);
     /* The pages a failed flush half-wrote are restored. */
     sqlite3BfBtreeFlushUndone(p, -1);
 #endif
@@ -5527,6 +5529,11 @@ int sqlite3BtreeSavepoint(Btree *p, int op, int iSavepoint){
         }else
 # endif
         sqlite3BfBtreeClearCache(p);
+# if defined(SQLITE_BF_INSERT_BUFFERING)
+        if( !bBfRehydrate && sqlite3PagerIsWal(pBt->pPager) ){
+          rcBf = sqlite3BfBtreeSavepointCarry(p);
+        }
+# endif
       }
 #endif
       if( iSavepoint<0 && (pBt->btsFlags & BTS_INITIALLY_EMPTY)!=0 ){

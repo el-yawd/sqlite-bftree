@@ -5387,10 +5387,14 @@ int sqlite3WalSavepointUndo(Wal *pWal, u32 *aWalData){
       pWal->iReCksum = 0;
     }
 #ifndef SQLITE_OMIT_BF_CACHE
-    /* Unlike a full rollback, nothing needs these ops afterwards: the
-    ** savepoint's opening flush put every dirty record into base pages the
-    ** savepoint does not undo, so ops staged after it are already there. */
-    sqlite3BfWalIndexPrune(pWal->pBfWal, pWal->hdr.mxFrame);
+    /* Kept until the prune, as in sqlite3WalUndo.  The savepoint's opening
+    ** flush put these records into base pages the savepoint does not undo, but
+    ** a later ROLLBACK of the whole transaction undoes those too, and the ops
+    ** belong to EARLIER transactions that did commit (deferred commits staged
+    ** by that flush, written here by a page spill).  Pruning them at once lost
+    ** acknowledged writes; sqlite3BfBtreeSavepointCarry moves them to the
+    ** carry instead (bench/savepoint_carry_repro.sh). */
+    if( pWal->pBfWal ) pWal->bBfPrune = 1;
     if( pWal->iBfIngested>pWal->hdr.mxFrame ){
       pWal->iBfIngested = pWal->hdr.mxFrame;
     }

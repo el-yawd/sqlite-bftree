@@ -337,6 +337,7 @@ void sqlite3PagerBfTouchReset(Pager*);
 void sqlite3PagerBfSetCkptCap(Pager*);
 u64 sqlite3PagerBfSpillCount(Pager*);
 int sqlite3PagerBfPruneClean(Pager*);
+void sqlite3PagerBfPrune(Pager*);
 void sqlite3PagerBfDirtyPgnos(Pager*, u32**, int*);
 int sqlite3PagerBfReplayKeys(Pager*, BfCache*, const struct BfKeyRef*, int,
                              BfLeafFnP, void*);

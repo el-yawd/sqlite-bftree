@@ -217,8 +217,7 @@ typedef struct BfFreeList BfFreeList;
 typedef enum BfPageLocation {
   BF_LOC_NULL = 0,    /* Page not in cache */
   BF_LOC_BASE,        /* Only on disk at offset */
-  BF_LOC_MINI,        /* Mini-page delta chain in circular buffer */
-  BF_LOC_FULL         /* Full page mirror in circular buffer */
+  BF_LOC_MINI         /* Mini-page delta chain in circular buffer */
 } BfPageLocation;
 
 /*
@@ -348,8 +347,8 @@ struct BfKVMeta {
 #define BF_MINI_F_UNLOGGED 0x0004
 /* M2 (2026-10-02): this ring slab is a FULL PAGE, not a mini-page -- the
 ** BfMiniPage header (nodeSize, ownerPgno, rootPgno, flags) followed by an exact
-** copy of the clean leaf page, mapped as BF_LOC_FULL.  It holds no records:
-** every record-level function looks for BF_LOC_MINI and never sees it. */
+** copy of the clean leaf page, mapped by BfMapEntry.pFull.  It holds no records:
+** every record-level function looks at pPage and never sees it. */
 #define BF_MINI_F_FULL     0x0008
 #define BF_FULL_PAGE_DATA(mp)  ((u8*)(mp) + sizeof(BfMiniPage))
 
@@ -395,8 +394,16 @@ struct BfMapEntry {
   u8 nAdHit;
   u8 nAdMiss;
   u8 nAdEpoch;              /* X1: epoch of the last tally (ages the two above) */
-  void *pPage;              /* Pointer if BF_LOC_MINI or BF_LOC_FULL */
-  i64 diskOffset;           /* Base page disk offset */
+  u8 bFullStale;            /* M2a: pFull predates a write to the page: never
+                            ** served, refreshed in place when the page is next
+                            ** released clean (sqlite3BfFullPageCapture) */
+  u8 bWantFull;             /* M2a: merged because its mini-page was full; copy
+                            ** the leaf when it is next released clean */
+  void *pPage;              /* The mini-page, if locType==BF_LOC_MINI */
+  /* The leaf's full page (M2), beside the mini-page since 2026-12-22 (M2a):
+  ** the copy equals the BASE page, which buffered records do not change, so the
+  ** two coexist.  Took the place of diskOffset, which was never set. */
+  void *pFull;
 };
 
 /*
@@ -743,7 +750,7 @@ struct BfCache {
   u64 nInsertGen;           /* H2: bumped by every sqlite3BfRecordWrite, the one
                             ** path that adds a key to a mini-page */
   u64 nProbeMemo;           /* H2: seeks whose re-probes the probe memo skipped */
-  /* M2 full pages (BF_LOC_FULL).  iMaxFullPgno bounds the pgnos that may hold
+  /* M2 full pages (BfMapEntry.pFull).  iMaxFullPgno bounds the pgnos that may hold
   ** one, so xTruncate -- called on every commit -- skips the map walk. */
   u32 iMaxFullPgno;
   u32 iFullDropLimit;        /* bfCacheTruncate -> its map-walk callback */
@@ -751,6 +758,11 @@ struct BfCache {
   u64 nFullRead;            /* pager page reads served from a full page */
   u64 nFullDrop;            /* full pages invalidated (write, free, truncate) */
   u64 nFullEvict;           /* full pages reclaimed by the FIFO sweep */
+  u8 bNoCapture;            /* M2a: a rollback is releasing pages the pager has
+                            ** not restored yet (sqlite3BfBtreeHoldCapture) */
+  u64 nFullWant;            /* M2a: merges-on-full that asked for the leaf */
+  u64 nFullWrite;           /* M2a: ... and full pages created for them */
+  u64 nFullRefresh;         /* M2a: stale full pages refreshed in place */
   u64 nScanLeaves;          /* M3: leaves a range scan entered (dice rolled) */
   u64 nScanPromote;         /* M3: of those, copied in as a full page */
   u64 nCopyOnAccess;        /* Mini-pages relocated to the tail on a read hit
@@ -840,7 +852,7 @@ SQLITE_PRIVATE u32 sqlite3BfMiniPageSizeClassFor(BfMiniPage *pMini, int nKey,
 ** Mapping table operations.
 */
 SQLITE_PRIVATE BfMapEntry *sqlite3BfMapLookup(BfCache *pCache, u32 pgno);
-SQLITE_PRIVATE int sqlite3BfMapInsert(BfCache *pCache, u32 pgno, u8 locType, void *pPage, i64 diskOffset);
+SQLITE_PRIVATE int sqlite3BfMapInsert(BfCache *pCache, u32 pgno, u8 locType, void *pPage);
 
 /*
 ** Cache operations (high-level interface).
@@ -892,6 +904,10 @@ SQLITE_PRIVATE int sqlite3BfFullPageRead(BfCache*, u32 pgno, void *pBuf, int szP
 SQLITE_PRIVATE void sqlite3BfFullPageDropFrom(BfCache*, u32 iLimit);
 #endif
 SQLITE_PRIVATE void sqlite3BfFullPageDrop(BfCache*, u32 pgno);
+#if !defined(SQLITE_BF_NO_FULL_PAGE)
+SQLITE_PRIVATE void sqlite3BfFullPageStale(BfCache*, u32 pgno);
+SQLITE_PRIVATE void sqlite3BfFullPageCapture(BfCache*, u32 pgno, const u8 *aData);
+#endif
 /* A3a: take/release the record-cache lock.  No-ops in a single-threaded build,
 ** and tolerant of a null cache so call sites need no extra guard. */
 #if SQLITE_THREADSAFE
@@ -1100,6 +1116,8 @@ SQLITE_PRIVATE void sqlite3BfBtreeNoteDirtyEvictRetry(BtCursor *pCur);
 SQLITE_PRIVATE void sqlite3BfBtreeDirtyEvictStat(Btree*, u64*, u64*, u64*, u64*);
 /* Discard all BF state for a B-tree (called at rollback). */
 SQLITE_PRIVATE void sqlite3BfBtreeClearCache(Btree *p);
+SQLITE_PRIVATE void sqlite3BfBtreeHoldCapture(Btree *p, int bHold);
+SQLITE_PRIVATE int sqlite3BfBtreeSavepointCarry(Btree *p);
 /* Full ROLLBACK in WAL mode: empty the cache, then rebuild its committed dirty
 ** state from the log (consumes apStage).  See bf_btree.c. */
 SQLITE_PRIVATE int sqlite3BfBtreeSnapshotRehydrate(Btree *p);
